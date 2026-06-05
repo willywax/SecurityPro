@@ -10,9 +10,12 @@ import { Card, CardContent } from '../components/ui/card';
 import { Search, Plus, Loader2, Package } from 'lucide-react';
 import inventoryService from '@/services/inventoryService';
 import assetTypeService from '@/services/assetTypeService';
+import { useAuth } from '@/context/AuthContext';
 
 const InventoryList = () => {
   const navigate = useNavigate();
+  const { user } = useAuth();
+  const isZoneManager = user?.role === 'zone_manager';
   const [search, setSearch] = useState('');
   const [typeFilter, setTypeFilter] = useState('all');
   const [statusFilter, setStatusFilter] = useState('all');
@@ -43,11 +46,13 @@ const InventoryList = () => {
             {inventoryData?.total ?? 0} item{inventoryData?.total !== 1 ? 's' : ''} in stock
           </p>
         </div>
-        <Link to="/inventory/new">
-          <Button className="bg-[#0F172A] hover:bg-slate-800">
-            <Plus className="w-4 h-4 mr-2" /> Add Item
-          </Button>
-        </Link>
+        {!isZoneManager && (
+          <Link to="/inventory/new">
+            <Button className="bg-[#0F172A] hover:bg-slate-800">
+              <Plus className="w-4 h-4 mr-2" /> Add Item
+            </Button>
+          </Link>
+        )}
       </div>
 
       <div className="flex flex-col sm:flex-row gap-3">
@@ -80,7 +85,9 @@ const InventoryList = () => {
         <Card><CardContent className="py-12 text-center">
           <Package className="w-10 h-10 text-slate-300 mx-auto mb-3" />
           <p className="text-slate-500">No items found</p>
-          <Link to="/inventory/new"><Button className="mt-4 bg-[#0F172A] hover:bg-slate-800"><Plus className="w-4 h-4 mr-2" />Add Item</Button></Link>
+          {!isZoneManager && (
+            <Link to="/inventory/new"><Button className="mt-4 bg-[#0F172A] hover:bg-slate-800"><Plus className="w-4 h-4 mr-2" />Add Item</Button></Link>
+          )}
         </CardContent></Card>
       ) : (
         <Card>

@@ -376,15 +376,6 @@ class EmploymentPeriodResponse(BaseModel):
         from_attributes = True
 
 
-class OffboardRequest(BaseModel):
-    departure_reason: DepartureReason
-    last_working_date: date
-    departure_notes: Optional[str] = None
-    end_active_contract: bool = True
-    asset_returns: List[ReturnItem] = []
-    asset_absconded: List[AbscondedItem] = []
-
-
 class AssetIssuanceResponse(BaseModel):
     issuance_id: UUID
     item_id: UUID
@@ -415,6 +406,15 @@ class AbscondedItem(BaseModel):
     issuance_id: UUID
     quantity_absconded: int
     notes: Optional[str] = None
+
+
+class OffboardRequest(BaseModel):
+    departure_reason: DepartureReason
+    last_working_date: date
+    departure_notes: Optional[str] = None
+    end_active_contract: bool = True
+    asset_returns: List[ReturnItem] = []
+    asset_absconded: List[AbscondedItem] = []
 
 
 class BulkReturnRequest(BaseModel):
@@ -728,6 +728,70 @@ async def get_employees(
         page=page,
         page_size=page_size,
         total_pages=(total + page_size - 1) // page_size
+    )
+
+
+@router.get("/for-issuance", response_model=EmployeeListResponse)
+async def get_employees_for_issuance(
+    search: Optional[str] = None,
+    zone_id: Optional[UUID] = None,
+    region_id: Optional[UUID] = None,
+    page: int = Query(1, ge=1),
+    page_size: int = Query(50, ge=1, le=100),
+    db: AsyncSession = Depends(get_db),
+    token_data: dict = Depends(get_token_data),
+):
+    """List employees eligible for issuance. Zone managers are scoped to their assigned zones."""
+    from models.zone import Region
+    from middleware.zone_scope import get_zone_ids_for_user
+
+    org_id = UUID(token_data.get("org_id"))
+    user_id = UUID(token_data.get("sub"))
+    role = token_data.get("role", "")
+
+    query = select(Employee).where(
+        Employee.org_id == org_id,
+        Employee.employment_status.in_([EmploymentStatus.ACTIVE, EmploymentStatus.REHIRED]),
+    )
+
+    # Zone manager scoping — always applied regardless of explicit zone_id param
+    allowed_zone_ids = await get_zone_ids_for_user(user_id, role, org_id, db)
+    if allowed_zone_ids is not None:
+        scoped_region_ids = select(Region.id).where(
+            Region.zone_id.in_(allowed_zone_ids), Region.org_id == org_id
+        )
+        query = query.where(Employee.region_id.in_(scoped_region_ids))
+
+    if search:
+        query = query.where(
+            or_(
+                Employee.first_name.ilike(f"%{search}%"),
+                Employee.last_name.ilike(f"%{search}%"),
+                Employee.employee_id.ilike(f"%{search}%"),
+                Employee.guard_no.ilike(f"%{search}%"),
+                Employee.phone_1.ilike(f"%{search}%"),
+            )
+        )
+    if region_id:
+        query = query.where(Employee.region_id == region_id)
+    elif zone_id:
+        zone_region_ids = select(Region.id).where(Region.zone_id == zone_id, Region.org_id == org_id)
+        query = query.where(Employee.region_id.in_(zone_region_ids))
+
+    count_query = select(func.count()).select_from(query.subquery())
+    total = (await db.execute(count_query)).scalar()
+
+    query = query.order_by(Employee.first_name.asc(), Employee.last_name.asc())
+    query = query.offset((page - 1) * page_size).limit(page_size)
+    employees = (await db.execute(query)).scalars().all()
+    enriched = await build_employee_responses(employees, db)
+
+    return EmployeeListResponse(
+        employees=enriched,
+        total=total,
+        page=page,
+        page_size=page_size,
+        total_pages=(total + page_size - 1) // page_size,
     )
 
 

@@ -11,6 +11,7 @@ from uuid import UUID
 from db.dependencies import get_db
 from models.inventory import InventoryItem, InventoryIssuance, InventoryTransaction
 from models.employee import Employee
+from models.enums import EmploymentStatus
 from models.site import Site
 from utils.auth import get_token_data
 
@@ -93,6 +94,12 @@ async def issue_asset(
     token_data: dict = Depends(get_token_data),
 ):
     org_id = UUID(token_data["org_id"])
+    role = token_data.get("role", "")
+    user_id = UUID(token_data["sub"])
+
+    if role == "zone_manager" and data.issued_to_type != "employee":
+        raise HTTPException(status_code=403, detail="Zone managers can only issue assets to employees")
+
     item_result = await db.execute(
         select(InventoryItem).where(InventoryItem.id == data.item_id, InventoryItem.org_id == org_id)
     )
@@ -119,7 +126,27 @@ async def issue_asset(
         ).scalar_one_or_none()
         if not emp:
             raise HTTPException(status_code=404, detail="Employee not found")
+        if emp.employment_status not in (EmploymentStatus.ACTIVE, EmploymentStatus.REHIRED):
+            raise HTTPException(
+                status_code=400,
+                detail="Assets can only be issued to active or rehired employees",
+            )
         issued_to_name = f"{emp.first_name} {emp.last_name}"
+
+        if role == "zone_manager":
+            from middleware.zone_scope import get_zone_ids_for_user
+            from models.zone import Region
+            allowed_zone_ids = await get_zone_ids_for_user(user_id, role, org_id, db)
+            if emp.region_id is None:
+                raise HTTPException(status_code=403, detail="You can only issue assets to guards in your assigned zones")
+            region = (
+                await db.execute(
+                    select(Region).where(Region.id == emp.region_id, Region.org_id == org_id)
+                )
+            ).scalar_one_or_none()
+            if region is None or region.zone_id not in allowed_zone_ids:
+                raise HTTPException(status_code=403, detail="You can only issue assets to guards in your assigned zones")
+
     elif data.issued_to_type == "site":
         site = (
             await db.execute(select(Site).where(Site.id == data.issued_to_id, Site.org_id == org_id))

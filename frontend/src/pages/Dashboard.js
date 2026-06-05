@@ -167,7 +167,7 @@ const Dashboard = () => {
                 { name: 'Add Employee', icon: Users, href: '/employees/new' },
                 { name: 'New Client', icon: Building2, href: '/clients/new' },
                 { name: 'Create Invoice', icon: TrendingUp, href: '/invoices/new' },
-                { name: 'Issue Asset', icon: Package, href: '/issuances' },
+                { name: 'Issue Asset', icon: Package, href: '/inventory' },
                 ...(canManageUsers ? [{ name: 'Manage Users', icon: UserCog, href: '/users' }] : []),
               ].map((action) => (
                 <Link

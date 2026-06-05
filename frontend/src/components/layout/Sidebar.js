@@ -35,6 +35,10 @@ const assetsSubNav = [
   { name: 'Asset Types', href: '/asset-types', icon: Tag },
 ];
 
+const zoneManagerAssetsSubNav = assetsSubNav.filter(
+  item => item.href === '/inventory' || item.href === '/issuances'
+);
+
 // allAccess: true = visible to all roles
 // zoneManager: true = visible to zone managers
 const topNavigation = [
@@ -81,6 +85,7 @@ const Sidebar = ({ onClose }) => {
   const visibleBottomNav = bottomNavigation.filter(item =>
     isZoneManager ? item.zoneManager : item.allAccess
   );
+  const visibleAssetsSubNav = isZoneManager ? zoneManagerAssetsSubNav : assetsSubNav;
 
   return (
     <div className="flex flex-col h-full bg-[#0F172A] text-slate-300" data-testid="sidebar">
@@ -113,48 +118,45 @@ const Sidebar = ({ onClose }) => {
           </NavLink>
         ))}
 
-        {/* Assets section — hidden for zone managers */}
-        {!isZoneManager && (
-          <div>
-            <button
-              onClick={() => setAssetsOpen(o => !o)}
-              className={cn(
-                'w-full flex items-center gap-3 px-3 py-2.5 rounded-lg text-sm font-medium transition-colors',
-                isAssetsActive
-                  ? 'bg-slate-700/70 text-white'
-                  : 'text-slate-400 hover:bg-slate-700/50 hover:text-white'
-              )}
-            >
-              <Package className="w-5 h-5 flex-shrink-0" />
-              <span className="flex-1 text-left">Assets</span>
-              <ChevronDown className={cn('w-4 h-4 transition-transform', assetsOpen ? 'rotate-180' : '')} />
-            </button>
-
-            {assetsOpen && (
-              <div className="ml-4 mt-1 space-y-0.5 border-l border-slate-700/50 pl-3">
-                {assetsSubNav.map((item) => (
-                  <NavLink
-                    key={item.name}
-                    to={item.href}
-                    onClick={onClose}
-                    className={({ isActive }) =>
-                      cn(
-                        'flex items-center gap-2.5 px-3 py-2 rounded-lg text-sm font-medium transition-colors',
-                        isActive
-                          ? 'bg-slate-700/70 text-white'
-                          : 'text-slate-400 hover:bg-slate-700/50 hover:text-slate-200'
-                      )
-                    }
-                    data-testid={`nav-${item.name.toLowerCase().replace(/\s+/g, '-')}`}
-                  >
-                    <item.icon className="w-4 h-4 flex-shrink-0" />
-                    {item.name}
-                  </NavLink>
-                ))}
-              </div>
+        <div>
+          <button
+            onClick={() => setAssetsOpen(o => !o)}
+            className={cn(
+              'w-full flex items-center gap-3 px-3 py-2.5 rounded-lg text-sm font-medium transition-colors',
+              isAssetsActive
+                ? 'bg-slate-700/70 text-white'
+                : 'text-slate-400 hover:bg-slate-700/50 hover:text-white'
             )}
-          </div>
-        )}
+          >
+            <Package className="w-5 h-5 flex-shrink-0" />
+            <span className="flex-1 text-left">Assets</span>
+            <ChevronDown className={cn('w-4 h-4 transition-transform', assetsOpen ? 'rotate-180' : '')} />
+          </button>
+
+          {assetsOpen && (
+            <div className="ml-4 mt-1 space-y-0.5 border-l border-slate-700/50 pl-3">
+              {visibleAssetsSubNav.map((item) => (
+                <NavLink
+                  key={item.name}
+                  to={item.href}
+                  onClick={onClose}
+                  className={({ isActive }) =>
+                    cn(
+                      'flex items-center gap-2.5 px-3 py-2 rounded-lg text-sm font-medium transition-colors',
+                      isActive
+                        ? 'bg-slate-700/70 text-white'
+                        : 'text-slate-400 hover:bg-slate-700/50 hover:text-slate-200'
+                    )
+                  }
+                  data-testid={`nav-${item.name.toLowerCase().replace(/\s+/g, '-')}`}
+                >
+                  <item.icon className="w-4 h-4 flex-shrink-0" />
+                  {item.name}
+                </NavLink>
+              ))}
+            </div>
+          )}
+        </div>
 
         {visibleBottomNav.map((item) => (
           <NavLink
