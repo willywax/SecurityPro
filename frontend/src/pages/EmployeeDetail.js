@@ -138,9 +138,14 @@ const EmployeeDetail = () => {
   const [showPhotoModal, setShowPhotoModal] = useState(false);
   // Offboard / rehire modals
   const [showOffboardModal, setShowOffboardModal] = useState(false);
+  const [offboardStep, setOffboardStep] = useState(1);
   const [offboardForm, setOffboardForm] = useState({ departure_reason: '', last_working_date: '', departure_notes: '', end_active_contract: true });
+  const [offboardAssetState, setOffboardAssetState] = useState({});
   const [showRehireModal, setShowRehireModal] = useState(false);
   const [rehireForm, setRehireForm] = useState({ rehire_date: '', notes: '' });
+  const [showReturnModal, setShowReturnModal] = useState(false);
+  // keyed by issuance_id: { action: 'skip'|'returning'|'absconded', qty: string, condition: 'good', notes: '' }
+  const [returnState, setReturnState] = useState({});
 
   const employeeQuery = useQuery({ queryKey: ['employee', id], queryFn: () => employeeService.getById(id) });
   const regionsQuery = useQuery({ queryKey: ['regions', 'employee-form'], queryFn: () => regionService.getAll({ status_filter: 'active' }) });
@@ -156,6 +161,7 @@ const EmployeeDetail = () => {
   const refereesQuery = useQuery({ queryKey: ['employee', id, 'referees'], queryFn: () => employeeService.getReferees(id), enabled: !!id });
   const kinQuery = useQuery({ queryKey: ['employee', id, 'next-of-kin'], queryFn: () => employeeService.getNextOfKin(id), enabled: !!id });
   const issuedAssetsQuery = useQuery({ queryKey: ['employee', id, 'issued-assets'], queryFn: () => employeeService.getIssuedAssets(id), enabled: !!id });
+  const assetsQuery = useQuery({ queryKey: ['employee', id, 'assets'], queryFn: () => employeeService.getAssets(id), enabled: !!id });
   const contractsQuery = useQuery({ queryKey: ['employee', id, 'contracts'], queryFn: () => employeeService.getContracts(id), enabled: !!id });
   const historyQuery = useQuery({ queryKey: ['employee', id, 'employment-history'], queryFn: () => employeeService.getEmploymentHistory(id), enabled: !!id });
   const documentsQuery = useQuery({
@@ -240,11 +246,14 @@ const EmployeeDetail = () => {
   const offboardMutation = useMutation({
     mutationFn: (payload) => employeeService.offboard(id, payload),
     onSuccess: (data) => {
-      queryClient.setQueryData(['employee', id], data);
+      queryClient.setQueryData(['employee', id], data.employee);
       queryClient.invalidateQueries({ queryKey: ['employee', id, 'employment-periods'] });
+      queryClient.invalidateQueries({ queryKey: ['employee', id, 'assets'] });
       refresh();
       setShowOffboardModal(false);
+      setOffboardStep(1);
       setOffboardForm({ departure_reason: '', last_working_date: '', departure_notes: '', end_active_contract: true });
+      setOffboardAssetState({});
       toast.success('Employee offboarded');
     },
     onError: (error) => toast.error(formatApiError(error, 'Failed to offboard employee')),
@@ -261,6 +270,18 @@ const EmployeeDetail = () => {
       toast.success('Employee rehired');
     },
     onError: (error) => toast.error(formatApiError(error, 'Failed to rehire employee')),
+  });
+
+  const bulkReturnMutation = useMutation({
+    mutationFn: (payload) => employeeService.bulkReturnAssets(id, payload),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ['employee', id, 'assets'] });
+      queryClient.invalidateQueries({ queryKey: ['employee', id, 'issued-assets'] });
+      setShowReturnModal(false);
+      setReturnState({});
+      toast.success('Asset return processed');
+    },
+    onError: (error) => toast.error(formatApiError(error, 'Failed to process return')),
   });
 
   const deletePhoto = useMutation({
@@ -953,52 +974,117 @@ const EmployeeDetail = () => {
           )}
         </TabsContent>
 
-        <TabsContent value="assets" className="mt-6">
-          {issuedAssetsQuery.isLoading ? (
-            <div className="flex justify-center py-12"><Loader2 className="w-6 h-6 animate-spin" /></div>
-          ) : issuedAssetsQuery.isError ? (
-            <Card><CardContent className="py-12 text-center text-red-600">{formatApiError(issuedAssetsQuery.error, 'Failed to load issued assets')}</CardContent></Card>
-          ) : !issuedAssetsQuery.data?.length ? (
-            <EmptyState text="No inventory assets have been issued to this employee yet." />
-          ) : (
-            <div className="space-y-3">
-              {issuedAssetsQuery.data.map((asset) => (
-                <Card key={asset.id}>
-                  <CardContent className="p-4 flex flex-col sm:flex-row sm:items-start justify-between gap-4">
-                    <div className="space-y-1">
-                      <div className="flex items-center gap-2 flex-wrap">
-                        <p className="font-medium text-slate-900">{asset.item_name || 'Unknown item'}</p>
-                        <Badge variant="outline" className={asset.status === 'active' || asset.status === 'partially_returned' ? 'bg-blue-100 text-blue-700 border-blue-200' : asset.status === 'lost' ? 'bg-red-100 text-red-700 border-red-200' : 'bg-emerald-100 text-emerald-700 border-emerald-200'}>
-                          {asset.status.replaceAll('_', ' ')}
-                        </Badge>
-                        {asset.is_overdue && (
-                          <Badge variant="outline" className="bg-amber-100 text-amber-700 border-amber-200">Overdue</Badge>
-                        )}
-                      </div>
-                      <p className="text-sm text-slate-500">{asset.asset_type_name || 'Uncategorized asset'}</p>
-                      <p className="text-sm text-slate-600">
-                        Issued: {asset.quantity_issued} · Returned: {asset.quantity_returned} · Outstanding: {asset.outstanding_quantity}
-                      </p>
-                      <p className="text-sm text-slate-600">
-                        Issue date: {formatDate(asset.issue_date)}
-                        {asset.expected_return_date ? ` · Expected return: ${formatDate(asset.expected_return_date)}` : ''}
-                        {asset.actual_return_date ? ` · Actual return: ${formatDate(asset.actual_return_date)}` : ''}
-                      </p>
-                      <p className="text-sm text-slate-600">
-                        Condition: {asset.issue_condition}
-                        {asset.return_condition ? ` · Return condition: ${asset.return_condition}` : ''}
-                      </p>
-                      {asset.notes && <p className="text-sm text-slate-500">{asset.notes}</p>}
-                    </div>
-                    <div className="text-sm text-slate-500 sm:text-right">
-                      <p>Issuance ID</p>
-                      <p className="font-mono text-xs break-all">{asset.id}</p>
-                    </div>
-                  </CardContent>
-                </Card>
-              ))}
-            </div>
-          )}
+        <TabsContent value="assets" className="mt-6 space-y-4">
+          {(() => {
+            const assets = assetsQuery.data || [];
+            const totalIssued = assets.reduce((s, a) => s + a.quantity_issued, 0);
+            const totalReturned = assets.reduce((s, a) => s + a.quantity_returned, 0);
+            const totalOutstanding = assets.reduce((s, a) => s + a.quantity_outstanding, 0);
+            const totalAbsconded = assets.filter(a => a.return_status === 'absconded').length;
+            const hasOutstanding = assets.some(a => a.quantity_outstanding > 0 && a.return_status !== 'absconded');
+            const RETURN_STATUS_BADGE = {
+              pending: 'bg-slate-100 text-slate-600 border-slate-200',
+              partially_returned: 'bg-amber-100 text-amber-700 border-amber-200',
+              fully_returned: 'bg-emerald-100 text-emerald-700 border-emerald-200',
+              lost: 'bg-red-100 text-red-700 border-red-200',
+              absconded: 'bg-red-100 text-red-700 border-red-200',
+            };
+            const RETURN_STATUS_LABEL = {
+              pending: 'Pending',
+              partially_returned: 'Partial',
+              fully_returned: 'Returned',
+              lost: 'Lost',
+              absconded: 'Absconded',
+            };
+            return (
+              <>
+                {/* Summary cards */}
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+                  {[
+                    { label: 'Total Issued', value: totalIssued, color: 'text-slate-900' },
+                    { label: 'Returned', value: totalReturned, color: 'text-emerald-700' },
+                    { label: 'Outstanding', value: totalOutstanding, color: 'text-amber-700' },
+                    { label: 'Absconded', value: totalAbsconded, color: 'text-red-700' },
+                  ].map(({ label, value, color }) => (
+                    <Card key={label}>
+                      <CardContent className="p-4">
+                        <p className="text-xs text-slate-500 mb-1">{label}</p>
+                        <p className={`text-2xl font-bold ${color}`}>{value}</p>
+                      </CardContent>
+                    </Card>
+                  ))}
+                </div>
+
+                {/* Return button */}
+                {hasOutstanding && (
+                  <div className="flex justify-end">
+                    <Button
+                      className="bg-[#0F172A] hover:bg-slate-800"
+                      onClick={() => {
+                        const initial = {};
+                        assets.forEach(a => {
+                          if (a.quantity_outstanding > 0 && a.return_status !== 'absconded') {
+                            initial[a.issuance_id] = { action: 'skip', qty: String(a.quantity_outstanding), condition: 'good', notes: '' };
+                          }
+                        });
+                        setReturnState(initial);
+                        setShowReturnModal(true);
+                      }}
+                    >
+                      <ArrowRightLeft className="w-4 h-4 mr-2" />Return Assets
+                    </Button>
+                  </div>
+                )}
+
+                {/* Table */}
+                {assetsQuery.isLoading ? (
+                  <div className="flex justify-center py-12"><Loader2 className="w-6 h-6 animate-spin" /></div>
+                ) : assetsQuery.isError ? (
+                  <Card><CardContent className="py-12 text-center text-red-600">{formatApiError(assetsQuery.error, 'Failed to load assets')}</CardContent></Card>
+                ) : !assets.length ? (
+                  <EmptyState text="No inventory assets have been issued to this employee yet." />
+                ) : (
+                  <div className="overflow-x-auto rounded-lg border border-slate-200">
+                    <table className="w-full text-sm">
+                      <thead className="bg-slate-50 border-b border-slate-200">
+                        <tr>
+                          <th className="text-left px-4 py-2.5 font-medium text-slate-600">Item</th>
+                          <th className="text-left px-4 py-2.5 font-medium text-slate-600">Type</th>
+                          <th className="text-right px-4 py-2.5 font-medium text-slate-600">Issued</th>
+                          <th className="text-right px-4 py-2.5 font-medium text-slate-600">Returned</th>
+                          <th className="text-right px-4 py-2.5 font-medium text-slate-600">Outstanding</th>
+                          <th className="text-left px-4 py-2.5 font-medium text-slate-600">Issue Date</th>
+                          <th className="text-left px-4 py-2.5 font-medium text-slate-600">Status</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-100">
+                        {assets.map(a => (
+                          <tr key={a.issuance_id} className="hover:bg-slate-50">
+                            <td className="px-4 py-3 font-medium text-slate-900">{a.item_name || '—'}</td>
+                            <td className="px-4 py-3 text-slate-500">{a.asset_type_name || '—'}</td>
+                            <td className="px-4 py-3 text-right text-slate-700">{a.quantity_issued}</td>
+                            <td className="px-4 py-3 text-right text-slate-700">{a.quantity_returned}</td>
+                            <td className="px-4 py-3 text-right font-semibold text-slate-900">{a.quantity_outstanding}</td>
+                            <td className="px-4 py-3 text-slate-600">{formatDate(a.issue_date)}</td>
+                            <td className="px-4 py-3">
+                              <div className="flex items-center gap-1.5 flex-wrap">
+                                <Badge variant="outline" className={RETURN_STATUS_BADGE[a.return_status] || 'bg-slate-100 text-slate-600'}>
+                                  {RETURN_STATUS_LABEL[a.return_status] || a.return_status}
+                                </Badge>
+                                {a.is_overdue && (
+                                  <Badge variant="outline" className="bg-amber-100 text-amber-700 border-amber-200">Overdue</Badge>
+                                )}
+                              </div>
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+              </>
+            );
+          })()}
         </TabsContent>
 
         <TabsContent value="documents" className="mt-6">
@@ -1240,64 +1326,282 @@ const EmployeeDetail = () => {
         </TabsContent>
       </Tabs>
 
-      {/* Offboard Modal */}
-      {showOffboardModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">
-          <Card className="w-full max-w-md">
-            <CardHeader className="pb-3">
-              <div className="flex items-center justify-between">
-                <CardTitle className="text-lg text-red-600">Offboard Employee</CardTitle>
-                <button onClick={() => { setShowOffboardModal(false); setOffboardForm({ departure_reason: '', last_working_date: '', departure_notes: '', end_active_contract: true }); }}><X className="w-5 h-5 text-slate-400 hover:text-slate-700" /></button>
-              </div>
-            </CardHeader>
-            <CardContent className="space-y-4">
-              <div className="space-y-1">
-                <Label>Departure Reason *</Label>
-                <select
-                  value={offboardForm.departure_reason}
-                  onChange={e => setOffboardForm(f => ({ ...f, departure_reason: e.target.value }))}
-                  className="w-full border rounded-md px-3 py-2 text-sm bg-white focus:outline-none focus:ring-2 focus:ring-slate-900 border-slate-200"
-                >
-                  <option value="">Select reason...</option>
-                  {DEPARTURE_REASON_OPTIONS.map(o => <option key={o.value} value={o.value}>{o.label}</option>)}
-                </select>
-              </div>
-              <div className="space-y-1">
-                <Label>Last Working Date *</Label>
-                <Input type="date" value={offboardForm.last_working_date} onChange={e => setOffboardForm(f => ({ ...f, last_working_date: e.target.value }))} />
-              </div>
-              <div className="space-y-1">
-                <Label>Notes</Label>
-                <Input value={offboardForm.departure_notes} onChange={e => setOffboardForm(f => ({ ...f, departure_notes: e.target.value }))} placeholder="Optional notes" />
-              </div>
-              <label className="flex items-center gap-2 text-sm cursor-pointer">
-                <input
-                  type="checkbox"
-                  checked={offboardForm.end_active_contract}
-                  onChange={e => setOffboardForm(f => ({ ...f, end_active_contract: e.target.checked }))}
-                  className="w-4 h-4 accent-slate-900"
-                />
-                Terminate active contract
-              </label>
-              <div className="flex gap-2 pt-2">
-                <Button
-                  className="bg-red-600 hover:bg-red-700 text-white"
-                  disabled={offboardMutation.isPending}
-                  onClick={() => {
-                    if (!offboardForm.departure_reason) { toast.error('Departure reason is required'); return; }
-                    if (!offboardForm.last_working_date) { toast.error('Last working date is required'); return; }
-                    offboardMutation.mutate(offboardForm);
-                  }}
-                >
-                  {offboardMutation.isPending ? <Loader2 className="w-4 h-4 animate-spin mr-2" /> : <XCircle className="w-4 h-4 mr-2" />}
-                  Offboard
-                </Button>
-                <Button variant="outline" onClick={() => { setShowOffboardModal(false); setOffboardForm({ departure_reason: '', last_working_date: '', departure_notes: '', end_active_contract: true }); }}>Cancel</Button>
-              </div>
-            </CardContent>
-          </Card>
-        </div>
-      )}
+      {/* Offboard Modal — 3-step wizard */}
+      {showOffboardModal && (() => {
+        const closeModal = () => {
+          setShowOffboardModal(false);
+          setOffboardStep(1);
+          setOffboardForm({ departure_reason: '', last_working_date: '', departure_notes: '', end_active_contract: true });
+          setOffboardAssetState({});
+        };
+        const outstandingAssets = (assetsQuery.data || []).filter(
+          a => a.quantity_outstanding > 0 && a.return_status !== 'absconded'
+        );
+        const isAbscondedDeparture = offboardForm.departure_reason === 'absconded';
+        // Skip asset step when absconded (backend auto-handles) or no outstanding assets
+        const showAssetStep = outstandingAssets.length > 0 && !isAbscondedDeparture;
+        const steps = showAssetStep ? [1, 2, 3] : [1, 3];
+
+        const handleStep1Next = () => {
+          if (!offboardForm.departure_reason) { toast.error('Departure reason is required'); return; }
+          if (!offboardForm.last_working_date) { toast.error('Last working date is required'); return; }
+          // Initialise per-asset state with 'skip'
+          const init = {};
+          outstandingAssets.forEach(a => {
+            init[a.issuance_id] = { action: 'skip', qty: String(a.quantity_outstanding), condition: 'good', notes: '' };
+          });
+          setOffboardAssetState(init);
+          setOffboardStep(showAssetStep ? 2 : 3);
+        };
+
+        const handleStep2Next = () => {
+          const bad = outstandingAssets.find(
+            a => offboardAssetState[a.issuance_id]?.action === 'absconded' &&
+                 !offboardAssetState[a.issuance_id]?.notes?.trim()
+          );
+          if (bad) { toast.error('Notes are required for absconded items'); return; }
+          setOffboardStep(3);
+        };
+
+        const handleSubmit = () => {
+          const asset_returns = showAssetStep
+            ? outstandingAssets
+                .filter(a => offboardAssetState[a.issuance_id]?.action === 'returning')
+                .map(a => ({
+                  issuance_id: a.issuance_id,
+                  quantity_returned: parseInt(offboardAssetState[a.issuance_id]?.qty, 10) || a.quantity_outstanding,
+                  return_condition: offboardAssetState[a.issuance_id]?.condition || 'good',
+                  notes: offboardAssetState[a.issuance_id]?.notes || null,
+                }))
+            : [];
+          const asset_absconded = showAssetStep
+            ? outstandingAssets
+                .filter(a => offboardAssetState[a.issuance_id]?.action === 'absconded')
+                .map(a => ({
+                  issuance_id: a.issuance_id,
+                  quantity_absconded: a.quantity_outstanding,
+                  notes: offboardAssetState[a.issuance_id]?.notes || null,
+                }))
+            : [];
+          offboardMutation.mutate({ ...offboardForm, asset_returns, asset_absconded });
+        };
+
+        // Step 3 summary helpers
+        const returningItems  = showAssetStep ? outstandingAssets.filter(a => offboardAssetState[a.issuance_id]?.action === 'returning')  : [];
+        const abscondingItems = showAssetStep ? outstandingAssets.filter(a => offboardAssetState[a.issuance_id]?.action === 'absconded') : [];
+        const notYetItems     = showAssetStep ? outstandingAssets.filter(a => !offboardAssetState[a.issuance_id] || offboardAssetState[a.issuance_id]?.action === 'skip') : [];
+        const abscondedValue  = (isAbscondedDeparture ? outstandingAssets : abscondingItems)
+          .reduce((s, a) => s + a.quantity_outstanding * (a.unit_cost || 0), 0);
+
+        return (
+          <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">
+            <Card className="w-full max-w-lg max-h-[90vh] flex flex-col">
+              {/* Header with step indicator */}
+              <CardHeader className="pb-3 shrink-0">
+                <div className="flex items-center justify-between">
+                  <div>
+                    <CardTitle className="text-lg text-red-600">Offboard Employee</CardTitle>
+                    <div className="flex items-center gap-1.5 mt-1.5">
+                      {steps.map((s, idx) => (
+                        <div key={s} className="flex items-center gap-1.5">
+                          <span className={`w-5 h-5 rounded-full text-xs flex items-center justify-center font-semibold ${offboardStep === s ? 'bg-red-600 text-white' : offboardStep > s ? 'bg-emerald-500 text-white' : 'bg-slate-200 text-slate-500'}`}>
+                            {offboardStep > s ? '✓' : idx + 1}
+                          </span>
+                          {idx < steps.length - 1 && <span className="w-4 h-px bg-slate-200" />}
+                        </div>
+                      ))}
+                      <span className="text-xs text-slate-500 ml-1">
+                        {offboardStep === 1 ? 'Departure Details' : offboardStep === 2 ? 'Asset Handling' : 'Confirm'}
+                      </span>
+                    </div>
+                  </div>
+                  <button onClick={closeModal}><X className="w-5 h-5 text-slate-400 hover:text-slate-700" /></button>
+                </div>
+              </CardHeader>
+
+              <CardContent className="flex-1 overflow-y-auto space-y-4">
+
+                {/* ── STEP 1: Departure Details ── */}
+                {offboardStep === 1 && (
+                  <>
+                    <div className="space-y-1">
+                      <Label>Departure Reason *</Label>
+                      <select
+                        value={offboardForm.departure_reason}
+                        onChange={e => setOffboardForm(f => ({ ...f, departure_reason: e.target.value }))}
+                        className="w-full border rounded-md px-3 py-2 text-sm bg-white focus:outline-none focus:ring-2 focus:ring-slate-900 border-slate-200"
+                      >
+                        <option value="">Select reason...</option>
+                        {DEPARTURE_REASON_OPTIONS.map(o => <option key={o.value} value={o.value}>{o.label}</option>)}
+                      </select>
+                    </div>
+
+                    {isAbscondedDeparture && outstandingAssets.length > 0 && (
+                      <div className="flex items-start gap-2 p-3 bg-red-50 border border-red-200 rounded-lg text-sm text-red-700">
+                        <AlertTriangle className="w-4 h-4 mt-0.5 shrink-0" />
+                        All {outstandingAssets.length} outstanding asset{outstandingAssets.length !== 1 ? 's' : ''} will be auto-marked as absconded and written off from inventory.
+                      </div>
+                    )}
+
+                    <div className="space-y-1">
+                      <Label>Last Working Date *</Label>
+                      <Input type="date" value={offboardForm.last_working_date} onChange={e => setOffboardForm(f => ({ ...f, last_working_date: e.target.value }))} />
+                    </div>
+                    <div className="space-y-1">
+                      <Label>Notes</Label>
+                      <Input value={offboardForm.departure_notes} onChange={e => setOffboardForm(f => ({ ...f, departure_notes: e.target.value }))} placeholder="Optional notes" />
+                    </div>
+                    <label className="flex items-center gap-2 text-sm cursor-pointer">
+                      <input type="checkbox" checked={offboardForm.end_active_contract} onChange={e => setOffboardForm(f => ({ ...f, end_active_contract: e.target.checked }))} className="w-4 h-4 accent-slate-900" />
+                      Terminate active contract
+                    </label>
+                    <div className="flex gap-2 pt-2">
+                      <Button className="bg-red-600 hover:bg-red-700 text-white" onClick={handleStep1Next}>
+                        Next →
+                      </Button>
+                      <Button variant="outline" onClick={closeModal}>Cancel</Button>
+                    </div>
+                  </>
+                )}
+
+                {/* ── STEP 2: Asset Handling ── */}
+                {offboardStep === 2 && (
+                  <>
+                    <p className="text-sm text-slate-600">{outstandingAssets.length} outstanding asset{outstandingAssets.length !== 1 ? 's' : ''} — choose how to handle each:</p>
+                    {outstandingAssets.map(a => {
+                      const st = offboardAssetState[a.issuance_id] || { action: 'skip', qty: String(a.quantity_outstanding), condition: 'good', notes: '' };
+                      const upd = patch => setOffboardAssetState(prev => ({ ...prev, [a.issuance_id]: { ...st, ...patch } }));
+                      return (
+                        <div key={a.issuance_id} className="border border-slate-200 rounded-lg p-3 space-y-2">
+                          <div>
+                            <p className="font-medium text-slate-900 text-sm">{a.item_name}</p>
+                            <p className="text-xs text-slate-500">{a.asset_type_name} · {a.quantity_outstanding} outstanding</p>
+                          </div>
+                          <div className="flex gap-4">
+                            {[{ v: 'returning', l: 'Return' }, { v: 'absconded', l: 'Abscond' }, { v: 'skip', l: 'Not yet' }].map(({ v, l }) => (
+                              <label key={v} className="flex items-center gap-1.5 cursor-pointer">
+                                <input type="radio" name={`ob-${a.issuance_id}`} value={v} checked={st.action === v} onChange={() => upd({ action: v })} className="accent-slate-900" />
+                                <span className={`text-xs ${v === 'absconded' ? 'text-red-600 font-medium' : 'text-slate-700'}`}>{l}</span>
+                              </label>
+                            ))}
+                          </div>
+                          {st.action === 'returning' && (
+                            <div className="grid grid-cols-2 gap-2">
+                              <div>
+                                <label className="text-xs text-slate-500">Qty</label>
+                                <Input type="number" min="1" max={a.quantity_outstanding} value={st.qty} onChange={e => upd({ qty: e.target.value })} className="h-8 text-sm" />
+                              </div>
+                              <div>
+                                <label className="text-xs text-slate-500">Condition</label>
+                                <select value={st.condition} onChange={e => upd({ condition: e.target.value })} className="w-full border rounded-md px-2 py-1.5 text-sm bg-white border-slate-200">
+                                  {['good', 'fair', 'poor', 'damaged'].map(c => <option key={c} value={c}>{c.charAt(0).toUpperCase() + c.slice(1)}</option>)}
+                                </select>
+                              </div>
+                              <div className="col-span-2">
+                                <Input placeholder="Notes (optional)" value={st.notes} onChange={e => upd({ notes: e.target.value })} className="h-8 text-sm" />
+                              </div>
+                            </div>
+                          )}
+                          {st.action === 'absconded' && (
+                            <div>
+                              <div className="flex items-center gap-1.5 mb-1.5 text-xs text-red-600">
+                                <AlertTriangle className="w-3 h-3" />Will write off from inventory
+                              </div>
+                              <Input placeholder="Notes (required)" value={st.notes} onChange={e => upd({ notes: e.target.value })} className={`h-8 text-sm ${!st.notes?.trim() ? 'border-red-300' : ''}`} />
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })}
+                    <div className="flex gap-2 pt-2">
+                      <Button className="bg-red-600 hover:bg-red-700 text-white" onClick={handleStep2Next}>Next →</Button>
+                      <Button variant="outline" onClick={() => setOffboardStep(1)}>← Back</Button>
+                    </div>
+                  </>
+                )}
+
+                {/* ── STEP 3: Confirm ── */}
+                {offboardStep === 3 && (
+                  <>
+                    <div className="space-y-3 text-sm">
+                      {/* Employee summary */}
+                      <div className="p-3 bg-slate-50 rounded-lg space-y-1">
+                        <p className="font-semibold text-slate-900">{employee.first_name} {employee.last_name}</p>
+                        <p className="text-slate-500">{employee.employee_id}{employee.guard_no ? ` · Guard #${employee.guard_no}` : ''}</p>
+                        <p className="text-slate-600">Reason: <span className="font-medium">{DEPARTURE_REASON_OPTIONS.find(o => o.value === offboardForm.departure_reason)?.label || offboardForm.departure_reason}</span></p>
+                        <p className="text-slate-600">Last day: <span className="font-medium">{formatDate(offboardForm.last_working_date)}</span></p>
+                      </div>
+
+                      {/* What will happen */}
+                      <div className="space-y-2">
+                        {offboardForm.end_active_contract && (
+                          <div className="flex items-center gap-2 text-slate-700">
+                            <CheckCircle className="w-4 h-4 text-emerald-500 shrink-0" />
+                            Contract: terminated
+                          </div>
+                        )}
+                        {employee.current_site_id && (
+                          <div className="flex items-center gap-2 text-slate-700">
+                            <CheckCircle className="w-4 h-4 text-emerald-500 shrink-0" />
+                            Site: removed from {employee.current_site_name || 'current site'}
+                          </div>
+                        )}
+
+                        {outstandingAssets.length > 0 && (
+                          <div className="border-t border-slate-200 pt-2 space-y-1.5">
+                            {isAbscondedDeparture ? (
+                              <div className="flex items-center gap-2 text-red-700">
+                                <AlertTriangle className="w-4 h-4 shrink-0" />
+                                Assets absconded: {outstandingAssets.length}
+                                {abscondedValue > 0 && <span className="text-xs text-red-500">({formatTZS(abscondedValue)})</span>}
+                              </div>
+                            ) : (
+                              <>
+                                {returningItems.length > 0 && (
+                                  <div className="flex items-center gap-2 text-emerald-700">
+                                    <CheckCircle className="w-4 h-4 shrink-0" />
+                                    Assets returning: {returningItems.length}
+                                  </div>
+                                )}
+                                {abscondingItems.length > 0 && (
+                                  <div className="flex items-center gap-2 text-red-700">
+                                    <AlertTriangle className="w-4 h-4 shrink-0" />
+                                    Assets absconded: {abscondingItems.length}
+                                    {abscondedValue > 0 && <span className="text-xs text-red-500">({formatTZS(abscondedValue)})</span>}
+                                  </div>
+                                )}
+                                {notYetItems.length > 0 && (
+                                  <div className="flex items-center gap-2 text-amber-700">
+                                    <AlertTriangle className="w-4 h-4 shrink-0" />
+                                    Assets outstanding: {notYetItems.length} (not yet returned)
+                                  </div>
+                                )}
+                              </>
+                            )}
+                          </div>
+                        )}
+                      </div>
+                    </div>
+
+                    <div className="flex gap-2 pt-2">
+                      <Button
+                        className="bg-red-600 hover:bg-red-700 text-white"
+                        disabled={offboardMutation.isPending}
+                        onClick={handleSubmit}
+                      >
+                        {offboardMutation.isPending ? <Loader2 className="w-4 h-4 animate-spin mr-2" /> : <XCircle className="w-4 h-4 mr-2" />}
+                        Confirm Offboarding
+                      </Button>
+                      <Button variant="outline" onClick={() => setOffboardStep(showAssetStep ? 2 : 1)}>← Back</Button>
+                    </div>
+                  </>
+                )}
+
+              </CardContent>
+            </Card>
+          </div>
+        );
+      })()}
 
       {/* Rehire Modal */}
       {showRehireModal && (
@@ -1380,6 +1684,145 @@ const EmployeeDetail = () => {
           </div>
         </div>
       )}
+
+      {/* Bulk Return Modal */}
+      {showReturnModal && (() => {
+        const assets = (assetsQuery.data || []).filter(a => a.quantity_outstanding > 0 && a.return_status !== 'absconded');
+        const returning = assets.filter(a => returnState[a.issuance_id]?.action === 'returning');
+        const absconding = assets.filter(a => returnState[a.issuance_id]?.action === 'absconded');
+        const outstanding = assets.filter(a => !returnState[a.issuance_id] || returnState[a.issuance_id].action === 'skip');
+        const abscondedValue = absconding.reduce((s, a) => {
+          const qty = parseInt(a.quantity_outstanding, 10) || 0;
+          return s + qty * (a.unit_cost || 0);
+        }, 0);
+
+        const handleSubmit = () => {
+          const returns = returning.map(a => ({
+            issuance_id: a.issuance_id,
+            quantity_returned: parseInt(returnState[a.issuance_id]?.qty, 10) || a.quantity_outstanding,
+            return_condition: returnState[a.issuance_id]?.condition || 'good',
+            notes: returnState[a.issuance_id]?.notes || null,
+          }));
+          const absconded = absconding.map(a => ({
+            issuance_id: a.issuance_id,
+            quantity_absconded: a.quantity_outstanding,
+            notes: returnState[a.issuance_id]?.notes || null,
+          }));
+          if (!returns.length && !absconded.length) {
+            toast.error('Select at least one item to return or mark absconded');
+            return;
+          }
+          const missingNotes = absconding.find(a => !returnState[a.issuance_id]?.notes?.trim());
+          if (missingNotes) {
+            toast.error('Notes are required for absconded items');
+            return;
+          }
+          bulkReturnMutation.mutate({ returns, absconded });
+        };
+
+        return (
+          <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">
+            <div className="bg-white rounded-xl shadow-xl w-full max-w-2xl max-h-[90vh] flex flex-col">
+              <div className="flex items-center justify-between px-6 py-4 border-b">
+                <h3 className="font-semibold text-slate-900 text-lg">Return Assets</h3>
+                <button onClick={() => { setShowReturnModal(false); setReturnState({}); }}><X className="w-5 h-5 text-slate-400 hover:text-slate-700" /></button>
+              </div>
+
+              <div className="flex-1 overflow-y-auto p-6 space-y-4">
+                {assets.map(a => {
+                  const st = returnState[a.issuance_id] || { action: 'skip', qty: String(a.quantity_outstanding), condition: 'good', notes: '' };
+                  const update = (patch) => setReturnState(prev => ({ ...prev, [a.issuance_id]: { ...st, ...patch } }));
+                  return (
+                    <div key={a.issuance_id} className="border border-slate-200 rounded-lg p-4 space-y-3">
+                      <div className="flex items-center justify-between">
+                        <div>
+                          <p className="font-medium text-slate-900">{a.item_name}</p>
+                          <p className="text-xs text-slate-500">{a.asset_type_name} · {a.quantity_outstanding} outstanding</p>
+                        </div>
+                      </div>
+                      <div className="flex flex-col sm:flex-row gap-3">
+                        {[
+                          { value: 'returning', label: 'Returning' },
+                          { value: 'absconded', label: 'Mark Absconded' },
+                          { value: 'skip', label: 'Not yet' },
+                        ].map(({ value, label }) => (
+                          <label key={value} className="flex items-center gap-2 cursor-pointer">
+                            <input type="radio" name={`action-${a.issuance_id}`} value={value} checked={st.action === value} onChange={() => update({ action: value })} className="accent-slate-900" />
+                            <span className={`text-sm ${value === 'absconded' ? 'text-red-600 font-medium' : 'text-slate-700'}`}>{label}</span>
+                          </label>
+                        ))}
+                      </div>
+                      {st.action === 'returning' && (
+                        <div className="grid grid-cols-2 gap-3 pt-1">
+                          <div className="space-y-1">
+                            <label className="text-xs text-slate-500 font-medium">Quantity</label>
+                            <Input
+                              type="number"
+                              min="1"
+                              max={a.quantity_outstanding}
+                              value={st.qty}
+                              onChange={e => update({ qty: e.target.value })}
+                            />
+                          </div>
+                          <div className="space-y-1">
+                            <label className="text-xs text-slate-500 font-medium">Condition</label>
+                            <select
+                              value={st.condition}
+                              onChange={e => update({ condition: e.target.value })}
+                              className="w-full border rounded-md px-3 py-2 text-sm bg-white focus:outline-none focus:ring-2 focus:ring-slate-900 border-slate-200"
+                            >
+                              <option value="good">Good</option>
+                              <option value="fair">Fair</option>
+                              <option value="poor">Poor</option>
+                              <option value="damaged">Damaged</option>
+                            </select>
+                          </div>
+                          <div className="col-span-2 space-y-1">
+                            <label className="text-xs text-slate-500 font-medium">Notes</label>
+                            <Input placeholder="Optional" value={st.notes} onChange={e => update({ notes: e.target.value })} />
+                          </div>
+                        </div>
+                      )}
+                      {st.action === 'absconded' && (
+                        <div className="space-y-2 pt-1">
+                          <div className="flex items-start gap-2 p-3 bg-red-50 border border-red-200 rounded-lg text-xs text-red-700">
+                            <AlertTriangle className="w-3.5 h-3.5 mt-0.5 flex-shrink-0" />
+                            Will write off from inventory permanently
+                          </div>
+                          <div className="space-y-1">
+                            <label className="text-xs text-slate-500 font-medium">Notes <span className="text-red-500">*</span></label>
+                            <Input placeholder="Describe the absconding incident" value={st.notes} onChange={e => update({ notes: e.target.value })} className={!st.notes?.trim() ? 'border-red-300' : ''} />
+                          </div>
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+
+              {/* Summary footer */}
+              <div className="border-t px-6 py-4 space-y-3">
+                <div className="flex items-center gap-6 text-sm text-slate-600">
+                  <span className="flex items-center gap-1.5"><span className="w-2 h-2 rounded-full bg-emerald-500 inline-block" />Returning: <strong>{returning.length}</strong></span>
+                  <span className="flex items-center gap-1.5"><span className="w-2 h-2 rounded-full bg-red-500 inline-block" />Absconded: <strong>{absconding.length}</strong>{abscondedValue > 0 && <span className="text-red-600 ml-1">({formatTZS(abscondedValue)})</span>}</span>
+                  <span className="flex items-center gap-1.5"><span className="w-2 h-2 rounded-full bg-slate-300 inline-block" />Outstanding: <strong>{outstanding.length}</strong></span>
+                </div>
+                <div className="flex gap-2">
+                  <Button
+                    className="bg-[#0F172A] hover:bg-slate-800"
+                    disabled={bulkReturnMutation.isPending}
+                    onClick={handleSubmit}
+                  >
+                    {bulkReturnMutation.isPending ? <Loader2 className="w-4 h-4 animate-spin mr-2" /> : <ArrowRightLeft className="w-4 h-4 mr-2" />}
+                    Confirm Return
+                  </Button>
+                  <Button variant="outline" onClick={() => { setShowReturnModal(false); setReturnState({}); }}>Cancel</Button>
+                </div>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
 
       {/* Upload Document Modal */}
       {showUploadModal && (

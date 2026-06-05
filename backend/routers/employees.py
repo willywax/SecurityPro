@@ -21,7 +21,8 @@ from models.employee import (
     EmployeeContract, EmployeeDocument, EmploymentHistory, EmploymentPeriod
 )
 from models.enums import Gender, MaritalStatus, EmploymentStatus, IDType, ContractStatus, Relationship, DepartureReason, AvailabilityStatus
-from models.inventory import InventoryIssuance, InventoryItem, AssetType
+from models.inventory import InventoryIssuance, InventoryItem, AssetType, InventoryTransaction, WrittenOffRegister
+from models.allocation import EmployeeSiteAllocation
 from utils.auth import get_token_data
 
 router = APIRouter(prefix="/employees", tags=["Employees"])
@@ -380,6 +381,45 @@ class OffboardRequest(BaseModel):
     last_working_date: date
     departure_notes: Optional[str] = None
     end_active_contract: bool = True
+    asset_returns: List[ReturnItem] = []
+    asset_absconded: List[AbscondedItem] = []
+
+
+class AssetIssuanceResponse(BaseModel):
+    issuance_id: UUID
+    item_id: UUID
+    item_name: Optional[str] = None
+    asset_type_name: Optional[str] = None
+    quantity_issued: int
+    quantity_returned: int
+    quantity_outstanding: int
+    issue_date: date
+    expected_return_date: Optional[date] = None
+    issue_condition: str
+    return_status: str
+    is_overdue: bool
+    unit_cost: Optional[float] = None
+
+    class Config:
+        from_attributes = True
+
+
+class ReturnItem(BaseModel):
+    issuance_id: UUID
+    quantity_returned: int
+    return_condition: str
+    notes: Optional[str] = None
+
+
+class AbscondedItem(BaseModel):
+    issuance_id: UUID
+    quantity_absconded: int
+    notes: Optional[str] = None
+
+
+class BulkReturnRequest(BaseModel):
+    returns: List[ReturnItem] = []
+    absconded: List[AbscondedItem] = []
 
 
 class RehireRequest(BaseModel):
@@ -738,6 +778,198 @@ async def get_employee_issued_assets(
     )
     issuances = result.scalars().all()
     return [await build_employee_issued_asset_response(issuance, db) for issuance in issuances]
+
+
+@router.get("/{employee_id}/assets", response_model=List[AssetIssuanceResponse])
+async def get_employee_assets(
+    employee_id: UUID,
+    db: AsyncSession = Depends(get_db),
+    token_data: dict = Depends(get_token_data),
+):
+    """Get all outstanding asset issuances for an employee."""
+    org_id = UUID(token_data.get("org_id"))
+
+    employee_result = await db.execute(
+        select(Employee).where(Employee.id == employee_id, Employee.org_id == org_id)
+    )
+    if not employee_result.scalar_one_or_none():
+        raise HTTPException(status_code=404, detail="Employee not found")
+
+    result = await db.execute(
+        select(InventoryIssuance)
+        .where(
+            InventoryIssuance.org_id == org_id,
+            InventoryIssuance.issued_to_type == "employee",
+            InventoryIssuance.issued_to_id == employee_id,
+        )
+        .order_by(InventoryIssuance.issue_date.desc(), InventoryIssuance.created_at.desc())
+    )
+    issuances = result.scalars().all()
+
+    item_ids = {i.item_id for i in issuances}
+    items_by_id: dict = {}
+    asset_types_by_id: dict = {}
+    if item_ids:
+        items_result = await db.execute(select(InventoryItem).where(InventoryItem.id.in_(item_ids)))
+        items = items_result.scalars().all()
+        items_by_id = {i.id: i for i in items}
+        at_ids = {i.asset_type_id for i in items}
+        if at_ids:
+            at_result = await db.execute(select(AssetType).where(AssetType.id.in_(at_ids)))
+            asset_types_by_id = {at.id: at for at in at_result.scalars().all()}
+
+    today = date.today()
+    responses = []
+    for issuance in issuances:
+        item = items_by_id.get(issuance.item_id)
+        asset_type = asset_types_by_id.get(item.asset_type_id) if item else None
+        qty_outstanding = max(0, issuance.quantity_issued - issuance.quantity_returned)
+        return_status = getattr(issuance, "return_status", None) or "pending"
+        is_overdue = bool(
+            issuance.expected_return_date
+            and return_status in ("pending", "partially_returned")
+            and issuance.expected_return_date < today
+        )
+        responses.append(AssetIssuanceResponse(
+            issuance_id=issuance.id,
+            item_id=issuance.item_id,
+            item_name=item.item_name if item else None,
+            asset_type_name=asset_type.type_name if asset_type else None,
+            quantity_issued=issuance.quantity_issued,
+            quantity_returned=issuance.quantity_returned,
+            quantity_outstanding=qty_outstanding,
+            issue_date=issuance.issue_date,
+            expected_return_date=issuance.expected_return_date,
+            issue_condition=issuance.issue_condition,
+            return_status=return_status,
+            is_overdue=is_overdue,
+            unit_cost=item.unit_cost if item else None,
+        ))
+    return responses
+
+
+@router.post("/{employee_id}/assets/bulk-return")
+async def bulk_return_assets(
+    employee_id: UUID,
+    body: BulkReturnRequest,
+    db: AsyncSession = Depends(get_db),
+    token_data: dict = Depends(get_token_data),
+):
+    """Process bulk asset returns and absconded items in a single transaction."""
+    org_id = UUID(token_data.get("org_id"))
+    user_id = UUID(token_data.get("sub"))
+    today = date.today()
+
+    employee_result = await db.execute(
+        select(Employee).where(Employee.id == employee_id, Employee.org_id == org_id)
+    )
+    if not employee_result.scalar_one_or_none():
+        raise HTTPException(status_code=404, detail="Employee not found")
+
+    async def _get_issuance(issuance_id: UUID) -> InventoryIssuance:
+        res = await db.execute(
+            select(InventoryIssuance).where(
+                InventoryIssuance.id == issuance_id,
+                InventoryIssuance.issued_to_id == employee_id,
+                InventoryIssuance.org_id == org_id,
+            )
+        )
+        obj = res.scalar_one_or_none()
+        if not obj:
+            raise HTTPException(status_code=404, detail=f"Issuance {issuance_id} not found")
+        return obj
+
+    async def _get_item(item_id: UUID) -> InventoryItem:
+        res = await db.execute(select(InventoryItem).where(InventoryItem.id == item_id))
+        return res.scalar_one_or_none()
+
+    for ret in body.returns:
+        issuance = await _get_issuance(ret.issuance_id)
+        item = await _get_item(issuance.item_id)
+
+        if ret.quantity_returned <= 0:
+            raise HTTPException(status_code=400, detail="quantity_returned must be positive")
+        qty_outstanding = issuance.quantity_issued - issuance.quantity_returned
+        if ret.quantity_returned > qty_outstanding:
+            raise HTTPException(
+                status_code=400,
+                detail=f"Cannot return {ret.quantity_returned}, only {qty_outstanding} outstanding"
+            )
+
+        issuance.quantity_returned += ret.quantity_returned
+        issuance.return_condition = ret.return_condition
+        issuance.actual_return_date = today
+        if issuance.quantity_returned >= issuance.quantity_issued:
+            issuance.return_status = "fully_returned"
+            issuance.status = "fully_returned"
+        else:
+            issuance.return_status = "partially_returned"
+            issuance.status = "partially_returned"
+
+        if item:
+            item.issued_count = max(0, item.issued_count - ret.quantity_returned)
+
+        db.add(InventoryTransaction(
+            org_id=org_id,
+            item_id=issuance.item_id,
+            transaction_type="return",
+            quantity=ret.quantity_returned,
+            direction="in",
+            reference_type="employee",
+            reference_id=employee_id,
+            issued_by=user_id,
+            transaction_date=today,
+            notes=ret.notes,
+            created_by=user_id,
+        ))
+
+    for absc in body.absconded:
+        issuance = await _get_issuance(absc.issuance_id)
+        item = await _get_item(issuance.item_id)
+
+        qty_outstanding = issuance.quantity_issued - issuance.quantity_returned
+        qty_absc = min(absc.quantity_absconded, qty_outstanding)
+        if qty_absc <= 0:
+            continue
+
+        issuance.absconded = True
+        issuance.absconded_notes = absc.notes
+        issuance.return_status = "absconded"
+        issuance.status = "lost"
+
+        if item:
+            item.issued_count = max(0, item.issued_count - qty_absc)
+            item.current_count = max(0, item.current_count - qty_absc)
+            item.written_off_count += qty_absc
+
+        db.add(WrittenOffRegister(
+            org_id=org_id,
+            item_id=issuance.item_id,
+            quantity=qty_absc,
+            write_off_date=today,
+            reason="absconded",
+            reason_details="Guard absconded with asset",
+            written_off_by=user_id,
+            reference_issuance_id=issuance.id,
+            created_by=user_id,
+        ))
+
+        db.add(InventoryTransaction(
+            org_id=org_id,
+            item_id=issuance.item_id,
+            transaction_type="write_off",
+            quantity=qty_absc,
+            direction="out",
+            reference_type="employee",
+            reference_id=employee_id,
+            issued_by=user_id,
+            transaction_date=today,
+            notes=absc.notes or "Guard absconded with asset",
+            created_by=user_id,
+        ))
+
+    await db.commit()
+    return {"message": "Asset return processed successfully"}
 
 
 @router.put("/{employee_id}", response_model=EmployeeResponse)
@@ -1700,16 +1932,17 @@ _DEPARTURE_TO_STATUS = {
 }
 
 
-@router.post("/{employee_id}/offboard", response_model=EmployeeResponse)
+@router.post("/{employee_id}/offboard")
 async def offboard_employee(
     employee_id: UUID,
     body: OffboardRequest,
     db: AsyncSession = Depends(get_db),
     token_data: dict = Depends(get_token_data),
 ):
-    """Offboard an active employee: close current period, update status, optionally terminate contract."""
+    """Offboard an active employee: handle assets, close period, update status, terminate contract."""
     org_id = UUID(token_data.get("org_id"))
     user_id = UUID(token_data.get("sub"))
+    today = date.today()
 
     result = await db.execute(
         select(Employee).where(Employee.id == employee_id, Employee.org_id == org_id)
@@ -1724,7 +1957,117 @@ async def offboard_employee(
             detail=f"Cannot offboard employee with status '{employee.employment_status.value}'"
         )
 
-    # Close current employment period
+    # ── Step 1: fetch all outstanding issuances ─────────────────────────────
+    outstanding_result = await db.execute(
+        select(InventoryIssuance).where(
+            InventoryIssuance.org_id == org_id,
+            InventoryIssuance.issued_to_type == "employee",
+            InventoryIssuance.issued_to_id == employee_id,
+            InventoryIssuance.return_status.in_(["pending", "partially_returned"]),
+        )
+    )
+    outstanding_issuances = outstanding_result.scalars().all()
+
+    assets_returned = 0
+    assets_absconded = 0
+
+    async def _item(item_id: UUID):
+        r = await db.execute(select(InventoryItem).where(InventoryItem.id == item_id))
+        return r.scalar_one_or_none()
+
+    # ── Step 2: process explicit returns ────────────────────────────────────
+    processed_return_ids = set()
+    for ret in body.asset_returns:
+        issuance_map = {i.id: i for i in outstanding_issuances}
+        issuance = issuance_map.get(ret.issuance_id)
+        if not issuance:
+            continue
+        item = await _item(issuance.item_id)
+        qty = min(ret.quantity_returned, issuance.quantity_issued - issuance.quantity_returned)
+        if qty <= 0:
+            continue
+
+        issuance.quantity_returned += qty
+        issuance.return_condition = ret.return_condition
+        issuance.actual_return_date = today
+        if issuance.quantity_returned >= issuance.quantity_issued:
+            issuance.return_status = "fully_returned"
+            issuance.status = "fully_returned"
+        else:
+            issuance.return_status = "partially_returned"
+            issuance.status = "partially_returned"
+
+        if item:
+            item.issued_count = max(0, item.issued_count - qty)
+
+        db.add(InventoryTransaction(
+            org_id=org_id, item_id=issuance.item_id,
+            transaction_type="return", quantity=qty, direction="in",
+            reference_type="employee", reference_id=employee_id,
+            issued_by=user_id, transaction_date=today,
+            notes=ret.notes, created_by=user_id,
+        ))
+        processed_return_ids.add(ret.issuance_id)
+        assets_returned += 1
+
+    # ── Step 3: abscond logic ───────────────────────────────────────────────
+    # If departure is absconded: auto-abscond all remaining outstanding
+    # Otherwise: process only explicitly listed absconded items
+    if body.departure_reason == DepartureReason.ABSCONDED:
+        to_abscond = [
+            i for i in outstanding_issuances
+            if i.return_status in ("pending", "partially_returned")
+        ]
+        abscond_note = "Guard absconded"
+    else:
+        abscond_id_map = {a.issuance_id: a for a in body.asset_absconded}
+        to_abscond = [i for i in outstanding_issuances if i.id in abscond_id_map]
+        abscond_note = None
+
+    for issuance in to_abscond:
+        item = await _item(issuance.item_id)
+        if body.departure_reason == DepartureReason.ABSCONDED:
+            note = abscond_note
+        else:
+            note = abscond_id_map[issuance.id].notes or "Guard absconded with asset"
+
+        qty_absc = issuance.quantity_issued - issuance.quantity_returned
+        if qty_absc <= 0:
+            continue
+
+        issuance.absconded = True
+        issuance.absconded_notes = note
+        issuance.return_status = "absconded"
+        issuance.status = "lost"
+
+        if item:
+            item.issued_count = max(0, item.issued_count - qty_absc)
+            item.current_count = max(0, item.current_count - qty_absc)
+            item.written_off_count += qty_absc
+
+        db.add(WrittenOffRegister(
+            org_id=org_id, item_id=issuance.item_id, quantity=qty_absc,
+            write_off_date=today, reason="absconded",
+            reason_details="Guard absconded with asset",
+            written_off_by=user_id, reference_issuance_id=issuance.id,
+            created_by=user_id,
+        ))
+        db.add(InventoryTransaction(
+            org_id=org_id, item_id=issuance.item_id,
+            transaction_type="write_off", quantity=qty_absc, direction="out",
+            reference_type="employee", reference_id=employee_id,
+            issued_by=user_id, transaction_date=today,
+            notes=note, created_by=user_id,
+        ))
+        assets_absconded += 1
+
+    # assets still outstanding after all processing
+    assets_outstanding = sum(
+        1 for i in outstanding_issuances
+        if i.return_status in ("pending", "partially_returned")
+    )
+
+    # ── Step 4: existing offboard steps ────────────────────────────────────
     if employee.current_period_id:
         period_result = await db.execute(
             select(EmploymentPeriod).where(EmploymentPeriod.id == employee.current_period_id)
@@ -1736,11 +2079,9 @@ async def offboard_employee(
             period.departure_notes = body.departure_notes
             period.status = "ended"
 
-    # Update employee record
     employee.employment_status = _DEPARTURE_TO_STATUS[body.departure_reason]
     employee.termination_date = body.last_working_date
 
-    # Terminate active contract if requested
     if body.end_active_contract:
         contract_result = await db.execute(
             select(EmployeeContract).where(
@@ -1756,9 +2097,28 @@ async def offboard_employee(
             active_contract.termination_reason = body.departure_notes or body.departure_reason.value
             active_contract.terminated_by = user_id
 
+    allocation_result = await db.execute(
+        select(EmployeeSiteAllocation).where(
+            EmployeeSiteAllocation.employee_id == employee_id,
+            EmployeeSiteAllocation.status == "active",
+        )
+    )
+    active_allocation = allocation_result.scalar_one_or_none()
+    if active_allocation:
+        active_allocation.end_date = today
+        active_allocation.status = "ended"
+
+    employee.availability_status = AvailabilityStatus.AVAILABLE
+    employee.current_site_id = None
+
     await db.commit()
     await db.refresh(employee)
-    return await build_employee_response(employee, db)
+
+    employee_dict = await build_employee_response(employee, db)
+    employee_dict["assets_returned"] = assets_returned
+    employee_dict["assets_absconded"] = assets_absconded
+    employee_dict["assets_outstanding"] = assets_outstanding
+    return employee_dict
 
 
 @router.post("/{employee_id}/rehire", response_model=EmployeeResponse)

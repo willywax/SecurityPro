@@ -1,5 +1,5 @@
 """Site model."""
-from sqlalchemy import Column, String, ForeignKey, Enum as SQLEnum
+from sqlalchemy import Column, String, Text, DateTime, ForeignKey, Enum as SQLEnum
 from sqlalchemy.orm import relationship
 from sqlalchemy.dialects.postgresql import UUID
 from models.base import BaseModel
@@ -26,6 +26,14 @@ class Site(BaseModel):
         nullable=False
     )
     notes = Column(String, nullable=True)
+
+    # Deactivation workflow
+    deactivation_status = Column(String, nullable=True)   # pending_approval|approved|rejected
+    deactivation_requested_by = Column(UUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
+    deactivation_requested_at = Column(DateTime(timezone=True), nullable=True)
+    deactivation_reason = Column(Text, nullable=True)
+    deactivation_approved_by = Column(UUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
+    deactivation_approved_at = Column(DateTime(timezone=True), nullable=True)
 
     # Relationships
     client = relationship("Client", back_populates="sites")

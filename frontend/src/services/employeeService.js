@@ -125,6 +125,14 @@ const employeeService = {
     const response = await api.get(`/employees/${employeeId}/issued-assets`);
     return unwrapSingleResponse(response) || [];
   },
+  getAssets: async (employeeId) => {
+    const response = await api.get(`/employees/${employeeId}/assets`);
+    return unwrapSingleResponse(response) || [];
+  },
+  bulkReturnAssets: async (employeeId, data) => {
+    const response = await api.post(`/employees/${employeeId}/assets/bulk-return`, data);
+    return response.data;
+  },
   getContracts: async (employeeId) => {
     const response = await api.get(`/employees/${employeeId}/contracts`);
     return unwrapSingleResponse(response) || [];
@@ -245,8 +253,16 @@ const employeeService = {
       last_working_date: data.last_working_date,
       departure_notes: data.departure_notes || null,
       end_active_contract: data.end_active_contract !== false,
+      asset_returns: data.asset_returns || [],
+      asset_absconded: data.asset_absconded || [],
     });
-    return normalizeEmployee(unwrapSingleResponse(response));
+    const raw = unwrapSingleResponse(response);
+    return {
+      employee: normalizeEmployee(raw),
+      assets_returned: raw.assets_returned ?? 0,
+      assets_absconded: raw.assets_absconded ?? 0,
+      assets_outstanding: raw.assets_outstanding ?? 0,
+    };
   },
   rehire: async (employeeId, data) => {
     const response = await api.post(`/employees/${employeeId}/rehire`, {

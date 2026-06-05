@@ -92,6 +92,9 @@ class InventoryIssuance(BaseModel):
     return_received_by = Column(UUID(as_uuid=True), ForeignKey("employees.id", ondelete="SET NULL"), nullable=True)
     status = Column(String, default="active", nullable=False)  # active|partially_returned|fully_returned|lost
     notes = Column(Text, nullable=True)
+    absconded = Column(Boolean, default=False, nullable=False, server_default="false")
+    absconded_notes = Column(Text, nullable=True)
+    return_status = Column(String, default="pending", nullable=False, server_default="pending")  # pending|partially_returned|fully_returned|lost|absconded
 
     item = relationship("InventoryItem", back_populates="issuances")
     write_offs = relationship(
