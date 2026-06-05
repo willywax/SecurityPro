@@ -4,9 +4,9 @@ from fastapi import APIRouter, HTTPException, status, Depends, Query
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select, func
 from sqlalchemy.orm import selectinload
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from typing import Optional, List
-from datetime import datetime
+from datetime import datetime, timezone, date
 from uuid import UUID
 import uuid
 
@@ -18,6 +18,8 @@ from models.enums import SiteStatus
 from utils.auth import get_token_data
 
 router = APIRouter(prefix="/sites", tags=["Sites"])
+
+APPROVER_ROLES = {"admin", "director", "manager"}
 
 
 # ============ SCHEMAS ============
@@ -68,6 +70,13 @@ class SiteResponse(BaseModel):
     contact_phone: Optional[str] = None
     status: SiteStatus
     notes: Optional[str] = None
+    # deactivation workflow
+    deactivation_status: Optional[str] = None
+    deactivation_requested_by: Optional[UUID] = None
+    deactivation_requested_at: Optional[datetime] = None
+    deactivation_reason: Optional[str] = None
+    deactivation_approved_by: Optional[UUID] = None
+    deactivation_approved_at: Optional[datetime] = None
     created_at: datetime
     updated_at: Optional[datetime] = None
     created_by: Optional[UUID] = None
@@ -349,3 +358,257 @@ async def delete_site(
     await db.commit()
 
     return MessageResponse(message="Site deleted successfully")
+
+
+# ============ DEACTIVATION WORKFLOW ENDPOINTS ============
+
+class DeactivationRequestBody(BaseModel):
+    reason: str = Field(..., min_length=20)
+
+
+class DeactivationRejectBody(BaseModel):
+    reason: str = Field(..., min_length=1)
+
+
+async def _notify_approvers(db: AsyncSession, org_id: UUID, site: Site, requester_name: str, title: str, message: str, action_url: str):
+    """Create a notification for every user with an approver role."""
+    from models.auth import User
+    from models.notification import Notification
+
+    approvers = (await db.execute(
+        select(User).where(
+            User.org_id == org_id,
+            User.role.in_(list(APPROVER_ROLES)),
+            User.is_active == True,
+        )
+    )).scalars().all()
+
+    for approver in approvers:
+        db.add(Notification(
+            org_id=org_id,
+            user_id=approver.id,
+            type="site_deactivation_request",
+            title=title,
+            message=message,
+            reference_type="site",
+            reference_id=site.id,
+            action_url=action_url,
+            requires_action=True,
+            created_by=site.deactivation_requested_by,
+        ))
+
+
+async def _notify_user(db: AsyncSession, org_id: UUID, target_user_id: UUID, notif_type: str, title: str, message: str, action_url: str, created_by: UUID):
+    """Create a notification for a single user."""
+    from models.notification import Notification
+
+    db.add(Notification(
+        org_id=org_id,
+        user_id=target_user_id,
+        type=notif_type,
+        title=title,
+        message=message,
+        reference_type="site",
+        action_url=action_url,
+        created_by=created_by,
+    ))
+
+
+@router.post("/{site_id}/request-deactivation", response_model=SiteResponse)
+async def request_deactivation(
+    site_id: UUID,
+    body: DeactivationRequestBody,
+    db: AsyncSession = Depends(get_db),
+    token_data: dict = Depends(get_token_data),
+):
+    """Any authenticated user may request site deactivation."""
+    from models.auth import User
+
+    org_id = UUID(token_data.get("org_id"))
+    user_id = UUID(token_data.get("sub"))
+
+    site = (await db.execute(
+        select(Site).where(Site.id == site_id, Site.org_id == org_id)
+    )).scalar_one_or_none()
+    if not site:
+        raise HTTPException(status_code=404, detail="Site not found")
+    if site.status != SiteStatus.ACTIVE:
+        raise HTTPException(status_code=400, detail="Site must be active to request deactivation")
+    if site.deactivation_status == "pending_approval":
+        raise HTTPException(status_code=400, detail="A deactivation request is already pending for this site")
+
+    requester = (await db.execute(select(User).where(User.id == user_id))).scalar_one_or_none()
+    requester_name = f"{requester.first_name} {requester.last_name}".strip() if requester else "Unknown"
+
+    site.deactivation_status = "pending_approval"
+    site.deactivation_requested_by = user_id
+    site.deactivation_requested_at = datetime.now(timezone.utc)
+    site.deactivation_reason = body.reason
+
+    await _notify_approvers(
+        db, org_id, site, requester_name,
+        title="Site Deactivation Request",
+        message=f"{requester_name} requested deactivation of {site.site_name}: {body.reason}",
+        action_url=f"/sites/{site_id}",
+    )
+
+    await db.commit()
+    await db.refresh(site)
+    return await enrich_site(db, site)
+
+
+@router.post("/{site_id}/approve-deactivation", response_model=SiteResponse)
+async def approve_deactivation(
+    site_id: UUID,
+    db: AsyncSession = Depends(get_db),
+    token_data: dict = Depends(get_token_data),
+):
+    """Approve a pending deactivation request — approver roles only."""
+    from models.auth import User
+    from models.allocation import EmployeeSiteAllocation
+    from models.employee import Employee
+    from models.enums import AvailabilityStatus
+
+    org_id = UUID(token_data.get("org_id"))
+    user_id = UUID(token_data.get("sub"))
+    role = token_data.get("role", "")
+
+    if role not in APPROVER_ROLES:
+        raise HTTPException(status_code=403, detail="Only admins, directors, or managers may approve deactivation")
+
+    site = (await db.execute(
+        select(Site).where(Site.id == site_id, Site.org_id == org_id)
+    )).scalar_one_or_none()
+    if not site:
+        raise HTTPException(status_code=404, detail="Site not found")
+    if site.deactivation_status != "pending_approval":
+        raise HTTPException(status_code=400, detail="No pending deactivation request for this site")
+
+    approver = (await db.execute(select(User).where(User.id == user_id))).scalar_one_or_none()
+    approver_name = f"{approver.first_name} {approver.last_name}".strip() if approver else "Unknown"
+
+    # Deactivate site
+    site.status = SiteStatus.INACTIVE
+    site.deactivation_status = "approved"
+    site.deactivation_approved_by = user_id
+    site.deactivation_approved_at = datetime.now(timezone.utc)
+
+    # End ALL active allocations for this site
+    allocs = (await db.execute(
+        select(EmployeeSiteAllocation).where(
+            EmployeeSiteAllocation.site_id == site_id,
+            EmployeeSiteAllocation.status == "active",
+        )
+    )).scalars().all()
+
+    today = date.today()
+    employee_ids = [a.employee_id for a in allocs]
+    for alloc in allocs:
+        alloc.status = "ended"
+        alloc.end_date = today
+
+    if employee_ids:
+        employees = (await db.execute(
+            select(Employee).where(Employee.id.in_(employee_ids))
+        )).scalars().all()
+        for emp in employees:
+            emp.availability_status = AvailabilityStatus.AVAILABLE
+            emp.current_site_id = None
+
+    # Notify original requester
+    if site.deactivation_requested_by:
+        await _notify_user(
+            db, org_id, site.deactivation_requested_by,
+            notif_type="site_deactivation_approved",
+            title="Deactivation Approved",
+            message=f"{approver_name} approved deactivation of {site.site_name}",
+            action_url=f"/sites/{site_id}",
+            created_by=user_id,
+        )
+
+    await db.commit()
+    await db.refresh(site)
+    return await enrich_site(db, site)
+
+
+@router.post("/{site_id}/reject-deactivation", response_model=SiteResponse)
+async def reject_deactivation(
+    site_id: UUID,
+    body: DeactivationRejectBody,
+    db: AsyncSession = Depends(get_db),
+    token_data: dict = Depends(get_token_data),
+):
+    """Reject a pending deactivation request — approver roles only."""
+    from models.auth import User
+
+    org_id = UUID(token_data.get("org_id"))
+    user_id = UUID(token_data.get("sub"))
+    role = token_data.get("role", "")
+
+    if role not in APPROVER_ROLES:
+        raise HTTPException(status_code=403, detail="Only admins, directors, or managers may reject deactivation")
+
+    site = (await db.execute(
+        select(Site).where(Site.id == site_id, Site.org_id == org_id)
+    )).scalar_one_or_none()
+    if not site:
+        raise HTTPException(status_code=404, detail="Site not found")
+    if site.deactivation_status != "pending_approval":
+        raise HTTPException(status_code=400, detail="No pending deactivation request for this site")
+
+    requester_id = site.deactivation_requested_by
+
+    # Clear deactivation fields
+    site.deactivation_status = None
+    site.deactivation_requested_by = None
+    site.deactivation_requested_at = None
+    site.deactivation_reason = None
+
+    # Notify requester
+    if requester_id:
+        await _notify_user(
+            db, org_id, requester_id,
+            notif_type="site_deactivation_rejected",
+            title="Deactivation Rejected",
+            message=f"Deactivation of {site.site_name} was rejected: {body.reason}",
+            action_url=f"/sites/{site_id}",
+            created_by=user_id,
+        )
+
+    await db.commit()
+    await db.refresh(site)
+    return await enrich_site(db, site)
+
+
+@router.post("/{site_id}/reactivate", response_model=SiteResponse)
+async def reactivate_site(
+    site_id: UUID,
+    db: AsyncSession = Depends(get_db),
+    token_data: dict = Depends(get_token_data),
+):
+    """Reactivate an inactive site — approver roles only."""
+    org_id = UUID(token_data.get("org_id"))
+    role = token_data.get("role", "")
+
+    if role not in APPROVER_ROLES:
+        raise HTTPException(status_code=403, detail="Only admins, directors, or managers may reactivate sites")
+
+    site = (await db.execute(
+        select(Site).where(Site.id == site_id, Site.org_id == org_id)
+    )).scalar_one_or_none()
+    if not site:
+        raise HTTPException(status_code=404, detail="Site not found")
+    if site.status != SiteStatus.INACTIVE:
+        raise HTTPException(status_code=400, detail="Site is not inactive")
+
+    site.status = SiteStatus.ACTIVE
+    site.deactivation_status = None
+    site.deactivation_requested_by = None
+    site.deactivation_requested_at = None
+    site.deactivation_reason = None
+    site.deactivation_approved_by = None
+    site.deactivation_approved_at = None
+
+    await db.commit()
+    await db.refresh(site)
+    return await enrich_site(db, site)

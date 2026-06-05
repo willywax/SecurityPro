@@ -288,6 +288,9 @@ async def allocate_guard(
     if not site:
         raise HTTPException(status_code=404, detail="Site not found")
 
+    if site.status == "inactive":
+        raise HTTPException(status_code=400, detail="Cannot allocate to inactive site")
+
     if not await _check_zone_access(db, org_id, user_id, role, site):
         raise HTTPException(status_code=403, detail="Not authorized to allocate guards at this site")
 

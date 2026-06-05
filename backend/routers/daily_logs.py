@@ -225,6 +225,9 @@ async def submit_daily_log(
     if not site:
         raise HTTPException(status_code=404, detail="Site not found")
 
+    if site.status == "inactive":
+        raise HTTPException(status_code=400, detail="Cannot submit logs for inactive site")
+
     zone_id = await _get_zone_for_site(db, site)
 
     if role not in ALL_ACCESS_ROLES:

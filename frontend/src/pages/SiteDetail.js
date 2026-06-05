@@ -9,7 +9,11 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '.
 import { Card, CardContent, CardHeader, CardTitle } from '../components/ui/card';
 import { Badge } from '../components/ui/badge';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '../components/ui/tabs';
-import { ArrowLeft, Loader2, Save, Trash2, Edit, MapPin, Building2, Users, X, Plus, ArrowRightLeft, UserMinus, Check, ChevronsUpDown } from 'lucide-react';
+import {
+  ArrowLeft, Loader2, Save, Trash2, Edit, MapPin, Building2, Users, X,
+  Plus, ArrowRightLeft, UserMinus, Check, ChevronsUpDown, AlertTriangle,
+  Power, PowerOff, Clock,
+} from 'lucide-react';
 import { cn } from '@/lib/utils';
 import { toast } from 'sonner';
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
@@ -19,19 +23,25 @@ import siteService from '@/services/siteService';
 import regionService from '@/services/regionService';
 import allocationService from '@/services/allocationService';
 import { formatApiError } from '@/utils/errors';
+import { useAuth } from '@/context/AuthContext';
 
 const emptyForm = { client_id: '', region_id: '', site_name: '', region: '', district: '', ward: '', address: '', contact_person: '', contact_phone: '', status: 'active', notes: '' };
 const phonePattern = /^(\+255|0)[67]\d{8}$/;
 const formatDate = (v) => (v ? new Date(v).toLocaleDateString() : '-');
 
+const APPROVER_ROLES = new Set(['admin', 'director', 'manager']);
+
 const SiteDetail = () => {
   const { id } = useParams();
   const navigate = useNavigate();
   const queryClient = useQueryClient();
+  const { user } = useAuth();
   const isCreate = id === 'new' || !id;
   const [editing, setEditing] = useState(isCreate);
   const [formData, setFormData] = useState(emptyForm);
   const [errors, setErrors] = useState({});
+
+  const isApprover = user && APPROVER_ROLES.has(user.role);
 
   // Assign modal
   const [showAssignModal, setShowAssignModal] = useState(false);
@@ -45,6 +55,13 @@ const SiteDetail = () => {
 
   // Remove confirm
   const [removeTarget, setRemoveTarget] = useState(null);
+
+  // Deactivation modals
+  const [showRequestModal, setShowRequestModal] = useState(false);
+  const [requestReason, setRequestReason] = useState('');
+  const [showApproveModal, setShowApproveModal] = useState(false);
+  const [showRejectModal, setShowRejectModal] = useState(false);
+  const [rejectReason, setRejectReason] = useState('');
 
   // Client combobox
   const [clientComboOpen, setClientComboOpen] = useState(false);
@@ -114,6 +131,12 @@ const SiteDetail = () => {
     notes: data.notes?.trim() || null,
   });
 
+  const invalidateSite = () => {
+    queryClient.invalidateQueries({ queryKey: ['site', id] });
+    queryClient.invalidateQueries({ queryKey: ['sites'] });
+    queryClient.invalidateQueries({ queryKey: ['notifications'] });
+  };
+
   const saveMutation = useMutation({
     mutationFn: (payload) => (isCreate ? siteService.create(payload) : siteService.update(id, payload)),
     onSuccess: (site) => {
@@ -173,6 +196,50 @@ const SiteDetail = () => {
     onError: (error) => toast.error(formatApiError(error, 'Failed to remove guard')),
   });
 
+  // Deactivation mutations
+  const requestDeactivationMutation = useMutation({
+    mutationFn: () => siteService.requestDeactivation(id, requestReason),
+    onSuccess: () => {
+      invalidateSite();
+      setShowRequestModal(false);
+      setRequestReason('');
+      toast.success('Deactivation request sent to approvers');
+    },
+    onError: (error) => toast.error(formatApiError(error, 'Failed to request deactivation')),
+  });
+
+  const approveDeactivationMutation = useMutation({
+    mutationFn: () => siteService.approveDeactivation(id),
+    onSuccess: () => {
+      invalidateSite();
+      queryClient.invalidateQueries({ queryKey: ['site', id, 'guards'] });
+      queryClient.invalidateQueries({ queryKey: ['employees'] });
+      setShowApproveModal(false);
+      toast.success('Site deactivated and guards deallocated');
+    },
+    onError: (error) => toast.error(formatApiError(error, 'Failed to approve deactivation')),
+  });
+
+  const rejectDeactivationMutation = useMutation({
+    mutationFn: () => siteService.rejectDeactivation(id, rejectReason),
+    onSuccess: () => {
+      invalidateSite();
+      setShowRejectModal(false);
+      setRejectReason('');
+      toast.success('Deactivation request rejected');
+    },
+    onError: (error) => toast.error(formatApiError(error, 'Failed to reject deactivation')),
+  });
+
+  const reactivateMutation = useMutation({
+    mutationFn: () => siteService.reactivate(id),
+    onSuccess: () => {
+      invalidateSite();
+      toast.success('Site reactivated');
+    },
+    onError: (error) => toast.error(formatApiError(error, 'Failed to reactivate site')),
+  });
+
   if (siteQuery.isLoading) return <div className="flex items-center justify-center py-24"><Loader2 className="w-8 h-8 animate-spin text-slate-400" /></div>;
   if (siteQuery.isError) return <Card><CardContent className="py-12 text-center text-red-600">{formatApiError(siteQuery.error, 'Failed to load site')}</CardContent></Card>;
 
@@ -180,6 +247,8 @@ const SiteDetail = () => {
   const allSites = (allSitesQuery.data?.data || []).filter(s => s.id !== id);
   const filteredSites = siteSearch ? allSites.filter(s => s.site_name.toLowerCase().includes(siteSearch.toLowerCase())) : allSites;
   const allocatedCount = guardsQuery.data?.length ?? 0;
+  const isInactive = site?.status === 'inactive';
+  const isPending = site?.deactivation_status === 'pending_approval';
 
   const infoForm = (
     <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
@@ -263,16 +332,38 @@ const SiteDetail = () => {
               {!isCreate && site && (
                 <div className="flex items-center gap-2 mt-0.5">
                   <span className="font-mono text-sm text-slate-500">{site.site_id}</span>
-                  <Badge variant="outline">{site.status}</Badge>
-                  <Badge variant="outline" className="bg-blue-50 text-blue-700 border-blue-200">
-                    <Users className="w-3 h-3 mr-1" />{allocatedCount} guard{allocatedCount !== 1 ? 's' : ''}
-                  </Badge>
+                  <Badge variant="outline" className={isInactive ? 'bg-red-50 text-red-700 border-red-200' : ''}>{site.status}</Badge>
+                  {!isInactive && (
+                    <Badge variant="outline" className="bg-blue-50 text-blue-700 border-blue-200">
+                      <Users className="w-3 h-3 mr-1" />{allocatedCount} guard{allocatedCount !== 1 ? 's' : ''}
+                    </Badge>
+                  )}
                 </div>
               )}
             </div>
           </div>
         </div>
-        <div className="flex items-center gap-2">
+        <div className="flex items-center gap-2 flex-wrap">
+          {!isCreate && !editing && !isInactive && !isPending && (
+            <Button
+              variant="outline"
+              className="text-amber-700 border-amber-300 hover:bg-amber-50"
+              onClick={() => setShowRequestModal(true)}
+            >
+              <PowerOff className="w-4 h-4 mr-2" />Request Deactivation
+            </Button>
+          )}
+          {!isCreate && !editing && isInactive && isApprover && (
+            <Button
+              variant="outline"
+              className="text-emerald-700 border-emerald-300 hover:bg-emerald-50"
+              disabled={reactivateMutation.isPending}
+              onClick={() => reactivateMutation.mutate()}
+            >
+              {reactivateMutation.isPending ? <Loader2 className="w-4 h-4 mr-2 animate-spin" /> : <Power className="w-4 h-4 mr-2" />}
+              Reactivate
+            </Button>
+          )}
           {editing ? (
             <>
               <Button variant="outline" onClick={() => { setErrors({}); if (isCreate) navigate('/sites'); else { setFormData(site); setEditing(false); } }}>Cancel</Button>
@@ -289,7 +380,52 @@ const SiteDetail = () => {
         </div>
       </div>
 
-      {!isCreate && !editing && site?.client_name && (
+      {/* Status banners */}
+      {!isCreate && isInactive && (
+        <div className="flex items-center gap-3 p-4 bg-red-50 border border-red-200 rounded-lg">
+          <PowerOff className="w-5 h-5 text-red-600 flex-shrink-0" />
+          <div className="flex-1">
+            <p className="text-sm font-semibold text-red-800">Site Inactive</p>
+            {site?.deactivation_reason && (
+              <p className="text-xs text-red-600 mt-0.5">Reason: {site.deactivation_reason}</p>
+            )}
+          </div>
+        </div>
+      )}
+
+      {!isCreate && isPending && (
+        <div className="flex items-center justify-between gap-3 p-4 bg-amber-50 border border-amber-200 rounded-lg">
+          <div className="flex items-center gap-3">
+            <Clock className="w-5 h-5 text-amber-600 flex-shrink-0" />
+            <div>
+              <p className="text-sm font-semibold text-amber-800">⏳ Deactivation Pending Approval</p>
+              {site?.deactivation_reason && (
+                <p className="text-xs text-amber-700 mt-0.5">Reason: {site.deactivation_reason}</p>
+              )}
+            </div>
+          </div>
+          {isApprover && (
+            <div className="flex gap-2">
+              <Button
+                size="sm"
+                className="bg-red-600 hover:bg-red-700 text-white"
+                onClick={() => setShowApproveModal(true)}
+              >
+                Approve
+              </Button>
+              <Button
+                size="sm"
+                variant="outline"
+                onClick={() => setShowRejectModal(true)}
+              >
+                Reject
+              </Button>
+            </div>
+          )}
+        </div>
+      )}
+
+      {!isCreate && !isCreate && site?.client_name && (
         <div className="flex items-center gap-2 p-3 bg-blue-50 rounded-lg border border-blue-100">
           <Building2 className="w-4 h-4 text-blue-600 flex-shrink-0" />
           <span className="text-sm text-blue-700">Client: <span className="font-medium">{site.client_name}</span></span>
@@ -331,7 +467,7 @@ const SiteDetail = () => {
                 ) : (
                   <dl className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-x-6 gap-y-4">
                     <div><dt className="text-sm font-medium text-slate-500">Site Name</dt><dd className="mt-1 text-sm text-slate-900 font-medium">{site?.site_name}</dd></div>
-                    <div><dt className="text-sm font-medium text-slate-500">Status</dt><dd className="mt-1"><Badge variant="outline">{site?.status}</Badge></dd></div>
+                    <div><dt className="text-sm font-medium text-slate-500">Status</dt><dd className="mt-1"><Badge variant="outline" className={isInactive ? 'bg-red-50 text-red-700 border-red-200' : ''}>{site?.status}</Badge></dd></div>
                     <div><dt className="text-sm font-medium text-slate-500">Region</dt><dd className="mt-1 text-sm text-slate-900">{site?.region_name || site?.region || '-'}{site?.zone_name ? <span className="text-slate-400 text-xs ml-1">({site.zone_name})</span> : null}</dd></div>
                     <div><dt className="text-sm font-medium text-slate-500">District</dt><dd className="mt-1 text-sm text-slate-900">{site?.district || '-'}</dd></div>
                     <div><dt className="text-sm font-medium text-slate-500">Ward</dt><dd className="mt-1 text-sm text-slate-900">{site?.ward || '-'}</dd></div>
@@ -348,9 +484,11 @@ const SiteDetail = () => {
           <TabsContent value="guards" className="mt-6">
             <div className="flex items-center justify-between mb-4">
               <h3 className="text-base font-semibold text-slate-900">Allocated Guards</h3>
-              <Button className="bg-[#0F172A] hover:bg-slate-800" onClick={() => setShowAssignModal(true)}>
-                <Plus className="w-4 h-4 mr-2" />Assign Guard
-              </Button>
+              {!isInactive && (
+                <Button className="bg-[#0F172A] hover:bg-slate-800" onClick={() => setShowAssignModal(true)}>
+                  <Plus className="w-4 h-4 mr-2" />Assign Guard
+                </Button>
+              )}
             </div>
             {guardsQuery.isLoading ? (
               <div className="flex justify-center py-12"><Loader2 className="w-6 h-6 animate-spin text-slate-400" /></div>
@@ -365,7 +503,7 @@ const SiteDetail = () => {
                       <th className="text-left px-4 py-3 font-medium text-slate-600">Guard No</th>
                       <th className="text-left px-4 py-3 font-medium text-slate-600">Phone</th>
                       <th className="text-left px-4 py-3 font-medium text-slate-600">Since</th>
-                      <th className="text-right px-4 py-3 font-medium text-slate-600">Actions</th>
+                      {!isInactive && <th className="text-right px-4 py-3 font-medium text-slate-600">Actions</th>}
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-100">
@@ -386,16 +524,18 @@ const SiteDetail = () => {
                         <td className="px-4 py-3 font-mono text-xs text-slate-600">{alloc.guard_no || '-'}</td>
                         <td className="px-4 py-3 text-slate-600">{alloc.phone || '-'}</td>
                         <td className="px-4 py-3 text-slate-600">{formatDate(alloc.start_date)}</td>
-                        <td className="px-4 py-3">
-                          <div className="flex items-center justify-end gap-2">
-                            <Button variant="outline" size="sm" onClick={() => { setTransferTarget(alloc); setTransferForm({ to_site_id: '', transfer_date: new Date().toISOString().split('T')[0], reason: '' }); }}>
-                              <ArrowRightLeft className="w-3 h-3 mr-1" />Transfer
-                            </Button>
-                            <Button variant="outline" size="sm" className="text-red-600 hover:text-red-700 hover:bg-red-50 border-red-200" onClick={() => setRemoveTarget(alloc)}>
-                              <UserMinus className="w-3 h-3 mr-1" />Remove
-                            </Button>
-                          </div>
-                        </td>
+                        {!isInactive && (
+                          <td className="px-4 py-3">
+                            <div className="flex items-center justify-end gap-2">
+                              <Button variant="outline" size="sm" onClick={() => { setTransferTarget(alloc); setTransferForm({ to_site_id: '', transfer_date: new Date().toISOString().split('T')[0], reason: '' }); }}>
+                                <ArrowRightLeft className="w-3 h-3 mr-1" />Transfer
+                              </Button>
+                              <Button variant="outline" size="sm" className="text-red-600 hover:text-red-700 hover:bg-red-50 border-red-200" onClick={() => setRemoveTarget(alloc)}>
+                                <UserMinus className="w-3 h-3 mr-1" />Remove
+                              </Button>
+                            </div>
+                          </td>
+                        )}
                       </tr>
                     ))}
                   </tbody>
@@ -404,6 +544,157 @@ const SiteDetail = () => {
             )}
           </TabsContent>
         </Tabs>
+      )}
+
+      {/* ─── Request Deactivation Modal ─── */}
+      {showRequestModal && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">
+          <Card className="w-full max-w-lg">
+            <CardHeader className="pb-3">
+              <div className="flex items-center justify-between">
+                <CardTitle className="text-lg text-amber-700">Request Site Deactivation</CardTitle>
+                <button onClick={() => { setShowRequestModal(false); setRequestReason(''); }}>
+                  <X className="w-5 h-5 text-slate-400 hover:text-slate-700" />
+                </button>
+              </div>
+            </CardHeader>
+            <CardContent className="space-y-4">
+              <div className="flex items-start gap-3 p-3 bg-amber-50 border border-amber-200 rounded-lg">
+                <AlertTriangle className="w-5 h-5 text-amber-600 flex-shrink-0 mt-0.5" />
+                <div className="text-sm text-amber-800">
+                  <p className="font-medium">This will require MD/Admin approval.</p>
+                  {allocatedCount > 0 && (
+                    <p className="mt-1">Upon approval, <strong>{allocatedCount} allocated guard{allocatedCount !== 1 ? 's' : ''}</strong> will be removed from this site.</p>
+                  )}
+                </div>
+              </div>
+              {allocatedCount > 0 && guardsQuery.data?.length > 0 && (
+                <div className="border rounded-lg divide-y divide-slate-100 max-h-36 overflow-y-auto">
+                  {guardsQuery.data.map(g => (
+                    <div key={g.id} className="px-3 py-2 text-sm text-slate-700 flex items-center gap-2">
+                      <Users className="w-3 h-3 text-slate-400" />
+                      {g.employee_name}
+                      {g.guard_no && <span className="text-xs text-slate-400 font-mono">({g.guard_no})</span>}
+                    </div>
+                  ))}
+                </div>
+              )}
+              <div className="space-y-1">
+                <Label>Reason <span className="text-red-500">*</span> <span className="text-xs text-slate-400">(min 20 characters)</span></Label>
+                <Textarea
+                  rows={3}
+                  value={requestReason}
+                  onChange={e => setRequestReason(e.target.value)}
+                  placeholder="Explain why this site should be deactivated..."
+                />
+                <p className={`text-xs ${requestReason.length < 20 ? 'text-slate-400' : 'text-emerald-600'}`}>
+                  {requestReason.length}/20 characters minimum
+                </p>
+              </div>
+              <div className="flex gap-2 pt-1">
+                <Button
+                  className="bg-amber-600 hover:bg-amber-700 text-white"
+                  disabled={requestReason.length < 20 || requestDeactivationMutation.isPending}
+                  onClick={() => requestDeactivationMutation.mutate()}
+                >
+                  {requestDeactivationMutation.isPending ? <Loader2 className="w-4 h-4 animate-spin mr-2" /> : <PowerOff className="w-4 h-4 mr-2" />}
+                  Send Request
+                </Button>
+                <Button variant="outline" onClick={() => { setShowRequestModal(false); setRequestReason(''); }}>Cancel</Button>
+              </div>
+            </CardContent>
+          </Card>
+        </div>
+      )}
+
+      {/* ─── Approve Deactivation Modal ─── */}
+      {showApproveModal && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">
+          <Card className="w-full max-w-md">
+            <CardHeader className="pb-3">
+              <div className="flex items-center justify-between">
+                <CardTitle className="text-lg text-red-700">Approve Deactivation</CardTitle>
+                <button onClick={() => setShowApproveModal(false)}>
+                  <X className="w-5 h-5 text-slate-400 hover:text-slate-700" />
+                </button>
+              </div>
+            </CardHeader>
+            <CardContent className="space-y-4">
+              <dl className="text-sm space-y-2">
+                <div className="flex gap-2">
+                  <dt className="font-medium text-slate-500 w-24 flex-shrink-0">Site:</dt>
+                  <dd className="text-slate-900">{site?.site_name}</dd>
+                </div>
+                <div className="flex gap-2">
+                  <dt className="font-medium text-slate-500 w-24 flex-shrink-0">Reason:</dt>
+                  <dd className="text-slate-900">{site?.deactivation_reason}</dd>
+                </div>
+                <div className="flex gap-2">
+                  <dt className="font-medium text-slate-500 w-24 flex-shrink-0">Requested:</dt>
+                  <dd className="text-slate-900">{formatDate(site?.deactivation_requested_at)}</dd>
+                </div>
+              </dl>
+              {allocatedCount > 0 && (
+                <div className="p-3 bg-red-50 border border-red-200 rounded-lg text-sm text-red-800">
+                  <p className="font-medium">⚠ This will immediately deallocate {allocatedCount} guard{allocatedCount !== 1 ? 's' : ''} from this site.</p>
+                </div>
+              )}
+              <div className="flex gap-2 pt-1">
+                <Button
+                  className="bg-red-600 hover:bg-red-700 text-white"
+                  disabled={approveDeactivationMutation.isPending}
+                  onClick={() => approveDeactivationMutation.mutate()}
+                >
+                  {approveDeactivationMutation.isPending ? <Loader2 className="w-4 h-4 animate-spin mr-2" /> : <PowerOff className="w-4 h-4 mr-2" />}
+                  Approve Deactivation
+                </Button>
+                <Button variant="outline" onClick={() => setShowApproveModal(false)}>Cancel</Button>
+              </div>
+            </CardContent>
+          </Card>
+        </div>
+      )}
+
+      {/* ─── Reject Deactivation Modal ─── */}
+      {showRejectModal && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">
+          <Card className="w-full max-w-md">
+            <CardHeader className="pb-3">
+              <div className="flex items-center justify-between">
+                <CardTitle className="text-lg">Reject Deactivation</CardTitle>
+                <button onClick={() => { setShowRejectModal(false); setRejectReason(''); }}>
+                  <X className="w-5 h-5 text-slate-400 hover:text-slate-700" />
+                </button>
+              </div>
+            </CardHeader>
+            <CardContent className="space-y-4">
+              <p className="text-sm text-slate-600">
+                Reject the deactivation request for <strong>{site?.site_name}</strong>? The requester will be notified.
+              </p>
+              <div className="space-y-1">
+                <Label>Rejection Reason <span className="text-red-500">*</span></Label>
+                <Textarea
+                  rows={3}
+                  value={rejectReason}
+                  onChange={e => setRejectReason(e.target.value)}
+                  placeholder="Why is this request being rejected?"
+                />
+              </div>
+              <div className="flex gap-2 pt-1">
+                <Button
+                  variant="outline"
+                  className="border-slate-300"
+                  disabled={!rejectReason.trim() || rejectDeactivationMutation.isPending}
+                  onClick={() => rejectDeactivationMutation.mutate()}
+                >
+                  {rejectDeactivationMutation.isPending ? <Loader2 className="w-4 h-4 animate-spin mr-2" /> : null}
+                  Reject Request
+                </Button>
+                <Button variant="outline" onClick={() => { setShowRejectModal(false); setRejectReason(''); }}>Cancel</Button>
+              </div>
+            </CardContent>
+          </Card>
+        </div>
       )}
 
       {/* Assign Guard Modal */}
