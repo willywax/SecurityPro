@@ -33,17 +33,25 @@ const IssuancesPage = () => {
   const queryClient = useQueryClient();
   const [statusFilter, setStatusFilter] = useState('active');
   const [typeFilter, setTypeFilter] = useState('all');
+  const [page, setPage] = useState(1);
   const [returning, setReturning] = useState(null);
   const [returnForm, setReturnForm] = useState({ quantity_returned: '', return_condition: 'good', actual_return_date: new Date().toISOString().split('T')[0], notes: '' });
   const [returnErrors, setReturnErrors] = useState({});
 
-  const { data: issuances = [], isLoading, isError } = useQuery({
-    queryKey: ['issuances', { statusFilter, typeFilter }],
-    queryFn: () => issuanceService.list({
+  const { data: issuanceData, isLoading, isError, isFetching } = useQuery({
+    queryKey: ['issuances', { statusFilter, typeFilter, page }],
+    queryFn: () => issuanceService.listPaginated({
       status_filter: statusFilter !== 'all' ? statusFilter : undefined,
       issued_to_type: typeFilter !== 'all' ? typeFilter : undefined,
+      page,
+      page_size: 50,
     }),
+    placeholderData: previousData => previousData,
+    staleTime: 30_000,
   });
+  const issuances = issuanceData?.issuances || [];
+  const total = issuanceData?.total || 0;
+  const totalPages = issuanceData?.total_pages || 0;
 
   const returnMutation = useMutation({
     mutationFn: ({ id, data }) => issuanceService.return(id, data),
@@ -101,7 +109,7 @@ const IssuancesPage = () => {
       </div>
 
       <div className="flex flex-col sm:flex-row gap-3">
-        <Select value={statusFilter} onValueChange={setStatusFilter}>
+        <Select value={statusFilter} onValueChange={value => { setStatusFilter(value); setPage(1); }}>
           <SelectTrigger className="w-full sm:w-[200px]"><SelectValue placeholder="Status" /></SelectTrigger>
           <SelectContent>
             <SelectItem value="all">All Statuses</SelectItem>
@@ -111,7 +119,7 @@ const IssuancesPage = () => {
             <SelectItem value="lost">Lost</SelectItem>
           </SelectContent>
         </Select>
-        <Select value={typeFilter} onValueChange={setTypeFilter}>
+        <Select value={typeFilter} onValueChange={value => { setTypeFilter(value); setPage(1); }}>
           <SelectTrigger className="w-full sm:w-[180px]"><SelectValue placeholder="Recipient Type" /></SelectTrigger>
           <SelectContent>
             <SelectItem value="all">All Recipients</SelectItem>
@@ -131,6 +139,7 @@ const IssuancesPage = () => {
           <p className="text-slate-500">No issuances found</p>
         </CardContent></Card>
       ) : (
+        <>
         <Card>
           <Table>
             <TableHeader>
@@ -182,6 +191,34 @@ const IssuancesPage = () => {
             </TableBody>
           </Table>
         </Card>
+        <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+          <p className="text-sm text-slate-500">
+            Showing {(page - 1) * 50 + 1}-{Math.min(page * 50, total)} of {total}
+            {isFetching && <span className="ml-2">Updating...</span>}
+          </p>
+          <div className="flex items-center gap-2">
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={() => setPage(current => Math.max(1, current - 1))}
+              disabled={page <= 1 || isFetching}
+            >
+              Previous
+            </Button>
+            <span className="text-sm text-slate-600">
+              Page {page} of {totalPages}
+            </span>
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={() => setPage(current => Math.min(totalPages, current + 1))}
+              disabled={page >= totalPages || isFetching}
+            >
+              Next
+            </Button>
+          </div>
+        </div>
+        </>
       )}
 
       {returning && (

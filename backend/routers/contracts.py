@@ -3,7 +3,7 @@
 from fastapi import APIRouter, HTTPException, status, Depends
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select, func
-from pydantic import BaseModel, field_validator, Field
+from pydantic import BaseModel, field_validator, Field, model_validator
 from typing import Optional, List
 from datetime import date, datetime
 from uuid import UUID
@@ -108,6 +108,9 @@ class ContractResponse(BaseModel):
     auto_expired: bool = False
     superseded_by: Optional[UUID] = None
     created_at: datetime
+    # Extension fields
+    is_extension: bool = False
+    extended_from_id: Optional[UUID] = None
     # Optional warning (not stored in DB, only returned on create)
     warning: Optional[str] = Field(None, exclude=False)
 
@@ -122,6 +125,34 @@ class ExpiryCheckResponse(BaseModel):
 
 class MessageResponse(BaseModel):
     message: str
+
+
+class ExtendRequest(BaseModel):
+    extension_months: int = Field(..., ge=1, le=24)
+    update_salary: bool = False
+    new_salary: Optional[float] = None
+    notes: Optional[str] = None
+
+    @model_validator(mode="after")
+    def validate_salary(self) -> "ExtendRequest":
+        if self.update_salary and (self.new_salary is None or self.new_salary <= 0):
+            raise ValueError("new_salary is required and must be > 0 when update_salary is true")
+        return self
+
+
+class PreviousContractInfo(BaseModel):
+    contract_number: str
+    end_date: Optional[date] = None
+    status: str
+
+
+class ExtendResponse(BaseModel):
+    new_contract: ContractResponse
+    previous_contract: PreviousContractInfo
+    message: str
+
+
+EXTEND_ALLOWED_ROLES = {"admin", "hr", "zone_manager"}
 
 
 # ============ HELPERS ============
@@ -432,3 +463,95 @@ async def renew_contract(
     await db.commit()
     await db.refresh(new_contract)
     return ContractResponse.model_validate(new_contract)
+
+
+@router.post("/{contract_id}/extend", response_model=ExtendResponse, status_code=status.HTTP_201_CREATED)
+async def extend_contract(
+    contract_id: UUID,
+    data: ExtendRequest,
+    db: AsyncSession = Depends(get_db),
+    token_data: dict = Depends(get_token_data),
+):
+    """Extend an active contract. Closes the current contract and creates a new one starting where the old one ends."""
+    org_id = UUID(token_data.get("org_id"))
+    user_id = UUID(token_data.get("sub"))
+    role = token_data.get("role", "")
+
+    if role not in EXTEND_ALLOWED_ROLES:
+        raise HTTPException(status_code=403, detail="You do not have permission to extend contracts")
+
+    result = await db.execute(
+        select(EmployeeContract).where(
+            EmployeeContract.id == contract_id,
+            EmployeeContract.org_id == org_id,
+        )
+    )
+    old_contract = result.scalar_one_or_none()
+    if not old_contract:
+        raise HTTPException(status_code=404, detail="Contract not found")
+
+    if old_contract.status != ContractStatus.ACTIVE:
+        raise HTTPException(status_code=400, detail="Only active contracts can be extended")
+
+    if not old_contract.end_date:
+        raise HTTPException(status_code=400, detail="Contract has no end date and cannot be extended")
+
+    # Guard: should not happen, but prevent double-active contracts
+    existing_other_active = await db.execute(
+        select(EmployeeContract).where(
+            EmployeeContract.employee_id == old_contract.employee_id,
+            EmployeeContract.org_id == org_id,
+            EmployeeContract.status == ContractStatus.ACTIVE,
+            EmployeeContract.id != contract_id,
+        )
+    )
+    if existing_other_active.scalar_one_or_none():
+        raise HTTPException(status_code=400, detail="Employee already has another active contract")
+
+    contract_number = await generate_contract_number(db, org_id)
+    new_start_date = old_contract.end_date
+    new_end_date = new_start_date + relativedelta(months=data.extension_months)
+    new_salary = data.new_salary if data.update_salary else old_contract.salary_amount
+
+    new_contract = EmployeeContract(
+        org_id=org_id,
+        employee_id=old_contract.employee_id,
+        contract_number=contract_number,
+        start_date=new_start_date,
+        end_date=new_end_date,
+        duration_months=data.extension_months,
+        salary_amount=new_salary,
+        job_title_on_contract=old_contract.job_title_on_contract,
+        workstation_site=old_contract.workstation_site,
+        status=ContractStatus.ACTIVE,
+        is_extension=True,
+        extended_from_id=old_contract.id,
+        notes=data.notes,
+        created_by=user_id,
+    )
+    db.add(new_contract)
+    await db.flush()
+
+    old_contract.status = ContractStatus.EXPIRED
+    old_contract.auto_expired = False
+    old_contract.superseded_by = new_contract.id
+
+    await db.commit()
+    await db.refresh(new_contract)
+    await db.refresh(old_contract)
+
+    message = (
+        f"Contract extended successfully. "
+        f"New contract {new_contract.contract_number} active "
+        f"from {new_contract.start_date} to {new_contract.end_date}."
+    )
+
+    return ExtendResponse(
+        new_contract=ContractResponse.model_validate(new_contract),
+        previous_contract=PreviousContractInfo(
+            contract_number=old_contract.contract_number,
+            end_date=old_contract.end_date,
+            status=old_contract.status.value,
+        ),
+        message=message,
+    )

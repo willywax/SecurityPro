@@ -164,6 +164,29 @@ class EmployeeListResponse(BaseModel):
     total_pages: int
 
 
+class IssuanceEmployeeResponse(BaseModel):
+    id: UUID
+    employee_id: str
+    guard_no: Optional[str] = None
+    photo_url: Optional[str] = None
+    first_name: str
+    last_name: str
+    phone_1: Optional[str] = None
+    region_id: Optional[UUID] = None
+    region_name: Optional[str] = None
+    zone_name: Optional[str] = None
+    current_site_name: Optional[str] = None
+    availability_status: AvailabilityStatus = AvailabilityStatus.AVAILABLE
+
+
+class IssuanceEmployeeListResponse(BaseModel):
+    employees: List[IssuanceEmployeeResponse]
+    total: int
+    page: int
+    page_size: int
+    total_pages: int
+
+
 # Bank Account Schemas
 class BankAccountCreate(BaseModel):
     bank_name: str
@@ -731,7 +754,7 @@ async def get_employees(
     )
 
 
-@router.get("/for-issuance", response_model=EmployeeListResponse)
+@router.get("/for-issuance", response_model=IssuanceEmployeeListResponse)
 async def get_employees_for_issuance(
     search: Optional[str] = None,
     zone_id: Optional[UUID] = None,
@@ -742,25 +765,49 @@ async def get_employees_for_issuance(
     token_data: dict = Depends(get_token_data),
 ):
     """List employees eligible for issuance. Zone managers are scoped to their assigned zones."""
-    from models.zone import Region
-    from middleware.zone_scope import get_zone_ids_for_user
+    from middleware.zone_scope import ALL_ACCESS_ROLES
+    from models.site import Site
+    from models.user_zone_assignment import UserZoneAssignment
+    from models.zone import Region, Zone
 
     org_id = UUID(token_data.get("org_id"))
     user_id = UUID(token_data.get("sub"))
     role = token_data.get("role", "")
 
-    query = select(Employee).where(
-        Employee.org_id == org_id,
-        Employee.employment_status.in_([EmploymentStatus.ACTIVE, EmploymentStatus.REHIRED]),
+    query = (
+        select(
+            Employee,
+            Region.region_name,
+            Zone.zone_name,
+            Site.site_name.label("current_site_name"),
+        )
+        .outerjoin(
+            Region,
+            (Region.id == Employee.region_id) & (Region.org_id == org_id),
+        )
+        .outerjoin(
+            Zone,
+            (Zone.id == Region.zone_id) & (Zone.org_id == org_id),
+        )
+        .outerjoin(
+            Site,
+            (Site.id == Employee.current_site_id) & (Site.org_id == org_id),
+        )
+        .where(
+            Employee.org_id == org_id,
+            Employee.employment_status.in_(
+                [EmploymentStatus.ACTIVE, EmploymentStatus.REHIRED]
+            ),
+        )
     )
 
-    # Zone manager scoping — always applied regardless of explicit zone_id param
-    allowed_zone_ids = await get_zone_ids_for_user(user_id, role, org_id, db)
-    if allowed_zone_ids is not None:
-        scoped_region_ids = select(Region.id).where(
-            Region.zone_id.in_(allowed_zone_ids), Region.org_id == org_id
+    if role not in ALL_ACCESS_ROLES:
+        assigned_zone_ids = select(UserZoneAssignment.zone_id).where(
+            UserZoneAssignment.user_id == user_id,
+            UserZoneAssignment.org_id == org_id,
+            UserZoneAssignment.status == "active",
         )
-        query = query.where(Employee.region_id.in_(scoped_region_ids))
+        query = query.where(Region.zone_id.in_(assigned_zone_ids))
 
     if search:
         query = query.where(
@@ -775,19 +822,38 @@ async def get_employees_for_issuance(
     if region_id:
         query = query.where(Employee.region_id == region_id)
     elif zone_id:
-        zone_region_ids = select(Region.id).where(Region.zone_id == zone_id, Region.org_id == org_id)
-        query = query.where(Employee.region_id.in_(zone_region_ids))
+        query = query.where(Region.zone_id == zone_id)
 
     count_query = select(func.count()).select_from(query.subquery())
-    total = (await db.execute(count_query)).scalar()
+    total = (await db.execute(count_query)).scalar_one()
 
     query = query.order_by(Employee.first_name.asc(), Employee.last_name.asc())
     query = query.offset((page - 1) * page_size).limit(page_size)
-    employees = (await db.execute(query)).scalars().all()
-    enriched = await build_employee_responses(employees, db)
+    rows = (await db.execute(query)).all()
+    employees = [
+        IssuanceEmployeeResponse(
+            id=employee.id,
+            employee_id=employee.employee_id,
+            guard_no=employee.guard_no,
+            photo_url=(
+                normalize_local_upload_url(employee.profile_photo)
+                if employee.profile_photo
+                else None
+            ),
+            first_name=employee.first_name,
+            last_name=employee.last_name,
+            phone_1=employee.phone_1,
+            region_id=employee.region_id,
+            region_name=region_name,
+            zone_name=zone_name,
+            current_site_name=current_site_name,
+            availability_status=employee.availability_status,
+        )
+        for employee, region_name, zone_name, current_site_name in rows
+    ]
 
-    return EmployeeListResponse(
-        employees=enriched,
+    return IssuanceEmployeeListResponse(
+        employees=employees,
         total=total,
         page=page,
         page_size=page_size,

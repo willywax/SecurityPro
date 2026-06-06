@@ -2,14 +2,14 @@
 
 from fastapi import APIRouter, HTTPException, status, Depends, Query
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy import select
+from sqlalchemy import func, select
 from pydantic import BaseModel
 from typing import Optional, List
 from datetime import date, datetime
 from uuid import UUID
 
 from db.dependencies import get_db
-from models.inventory import InventoryItem, InventoryIssuance, InventoryTransaction
+from models.inventory import AssetType, InventoryItem, InventoryIssuance, InventoryTransaction
 from models.employee import Employee
 from models.enums import EmploymentStatus
 from models.site import Site
@@ -67,22 +67,61 @@ class IssuanceResponse(BaseModel):
         from_attributes = True
 
 
+class IssuanceListResponse(BaseModel):
+    issuances: List[IssuanceResponse]
+    total: int
+    page: int
+    page_size: int
+    total_pages: int
+
+
 # ── Helpers ───────────────────────────────────────────────────────────────────
 
-async def enrich_issuance(db: AsyncSession, iss: InventoryIssuance) -> IssuanceResponse:
+def build_issuance_response(
+    iss: InventoryIssuance,
+    item_name: Optional[str] = None,
+    asset_type_name: Optional[str] = None,
+) -> IssuanceResponse:
     r = IssuanceResponse.model_validate(iss)
-    # Item name
-    item = (await db.execute(select(InventoryItem).where(InventoryItem.id == iss.item_id))).scalar_one_or_none()
-    if item:
-        r.item_name = item.item_name
-        from models.inventory import AssetType
-        at = (await db.execute(select(AssetType).where(AssetType.id == item.asset_type_id))).scalar_one_or_none()
-        if at:
-            r.asset_type_name = at.type_name
-    # Overdue check
+    r.item_name = item_name
+    r.asset_type_name = asset_type_name
     if iss.expected_return_date and iss.status == "active":
         r.is_overdue = iss.expected_return_date < date.today()
     return r
+
+
+def issuance_query(org_id: UUID):
+    return (
+        select(InventoryIssuance, InventoryItem.item_name, AssetType.type_name)
+        .join(InventoryItem, InventoryItem.id == InventoryIssuance.item_id)
+        .outerjoin(AssetType, AssetType.id == InventoryItem.asset_type_id)
+        .where(InventoryIssuance.org_id == org_id)
+    )
+
+
+def apply_issuance_filters(query, status_filter, issued_to_type, item_id):
+    if status_filter:
+        query = query.where(InventoryIssuance.status == status_filter)
+    if issued_to_type:
+        query = query.where(InventoryIssuance.issued_to_type == issued_to_type)
+    if item_id:
+        query = query.where(InventoryIssuance.item_id == item_id)
+    return query
+
+
+async def enrich_issuance(db: AsyncSession, iss: InventoryIssuance) -> IssuanceResponse:
+    details = (
+        await db.execute(
+            select(InventoryItem.item_name, AssetType.type_name)
+            .outerjoin(AssetType, AssetType.id == InventoryItem.asset_type_id)
+            .where(InventoryItem.id == iss.item_id)
+        )
+    ).one_or_none()
+    return build_issuance_response(
+        iss,
+        details.item_name if details else None,
+        details.type_name if details else None,
+    )
 
 
 # ── Issue ─────────────────────────────────────────────────────────────────────
@@ -262,6 +301,56 @@ async def return_asset(
 
 # ── List all issuances ────────────────────────────────────────────────────────
 
+@router.get("/paginated", response_model=IssuanceListResponse)
+async def list_issuances_paginated(
+    status_filter: Optional[str] = None,
+    issued_to_type: Optional[str] = None,
+    item_id: Optional[UUID] = None,
+    page: int = Query(1, ge=1),
+    page_size: int = Query(50, ge=1, le=100),
+    db: AsyncSession = Depends(get_db),
+    token_data: dict = Depends(get_token_data),
+):
+    org_id = UUID(token_data["org_id"])
+
+    query = issuance_query(org_id)
+    query = apply_issuance_filters(query, status_filter, issued_to_type, item_id)
+    query = (
+        query.add_columns(func.count().over().label("total_count"))
+        .order_by(
+            InventoryIssuance.issue_date.desc(),
+            InventoryIssuance.created_at.desc(),
+        )
+        .offset((page - 1) * page_size)
+        .limit(page_size)
+    )
+    rows = (await db.execute(query)).all()
+    total = rows[0].total_count if rows else 0
+
+    # A page can become empty after a concurrent return removes its last row.
+    if not rows and page > 1:
+        filtered_ids = select(InventoryIssuance.id).where(
+            InventoryIssuance.org_id == org_id
+        )
+        filtered_ids = apply_issuance_filters(
+            filtered_ids, status_filter, issued_to_type, item_id
+        )
+        total = (
+            await db.execute(select(func.count()).select_from(filtered_ids.subquery()))
+        ).scalar_one()
+
+    return IssuanceListResponse(
+        issuances=[
+            build_issuance_response(issuance, item_name, asset_type_name)
+            for issuance, item_name, asset_type_name, _ in rows
+        ],
+        total=total,
+        page=page,
+        page_size=page_size,
+        total_pages=(total + page_size - 1) // page_size,
+    )
+
+
 @router.get("", response_model=List[IssuanceResponse])
 async def list_issuances(
     status_filter: Optional[str] = None,
@@ -271,14 +360,14 @@ async def list_issuances(
     token_data: dict = Depends(get_token_data),
 ):
     org_id = UUID(token_data["org_id"])
-    query = select(InventoryIssuance).where(InventoryIssuance.org_id == org_id)
-    if status_filter:
-        query = query.where(InventoryIssuance.status == status_filter)
-    if issued_to_type:
-        query = query.where(InventoryIssuance.issued_to_type == issued_to_type)
-    if item_id:
-        query = query.where(InventoryIssuance.item_id == item_id)
-    query = query.order_by(InventoryIssuance.issue_date.desc())
-    result = await db.execute(query)
-    issuances = result.scalars().all()
-    return [await enrich_issuance(db, iss) for iss in issuances]
+    query = issuance_query(org_id)
+    query = apply_issuance_filters(query, status_filter, issued_to_type, item_id)
+    query = query.order_by(
+        InventoryIssuance.issue_date.desc(),
+        InventoryIssuance.created_at.desc(),
+    )
+    rows = (await db.execute(query)).all()
+    return [
+        build_issuance_response(issuance, item_name, asset_type_name)
+        for issuance, item_name, asset_type_name in rows
+    ]

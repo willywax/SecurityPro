@@ -13,6 +13,7 @@ import { EmptyState } from '../components/ui/empty-state';
 import { AlertTriangle, ArrowLeft, ArrowRightLeft, Camera, CheckCircle, CreditCard, Download, Eye, File, FileText, Heart, Loader2, MapPin, Package, Printer, Plus, Save, Trash2, Upload, User, Users, X, XCircle } from 'lucide-react';
 import { toast } from 'sonner';
 import employeeService from '@/services/employeeService';
+import { useAuth } from '../context/AuthContext';
 import allocationService from '@/services/allocationService';
 import storageService from '@/services/storageService';
 import regionService from '@/services/regionService';
@@ -101,10 +102,14 @@ const validateKinForm = (form) => {
   return errors;
 };
 
+const EXTEND_ALLOWED_ROLES = new Set(['admin', 'hr', 'zone_manager']);
+
 const EmployeeDetail = () => {
   const { id } = useParams();
   const navigate = useNavigate();
   const queryClient = useQueryClient();
+  const { user: authUser } = useAuth();
+  const canExtend = authUser && EXTEND_ALLOWED_ROLES.has(authUser.role);
   const fileInputRef = useRef(null);
   const [editing, setEditing] = useState(false);
   const [form, setForm] = useState(null);
@@ -124,6 +129,9 @@ const EmployeeDetail = () => {
   const [terminateTarget, setTerminateTarget] = useState(null);
   const [terminateForm, setTerminateForm] = useState({ termination_type: 'terminated', termination_reason: '', termination_date: '' });
   const [terminateSaving, setTerminateSaving] = useState(false);
+  const [extendTarget, setExtendTarget] = useState(null);
+  const [extendForm, setExtendForm] = useState({ extension_months: '3', update_salary: false, new_salary: '', notes: '' });
+  const [extendSaving, setExtendSaving] = useState(false);
   const [historyForm, setHistoryForm] = useState({ employer_name: '', job_title: '', start_date: '', end_date: '', reason_for_leaving: '', notes: '' });
   const [documentForm, setDocumentForm] = useState({ document_type: '', document_name: '', notes: '', file: null });
   // GCS document state
@@ -374,6 +382,13 @@ const EmployeeDetail = () => {
     }
   };
 
+  const computeExtendedEndDate = (endDate, extensionMonths) => {
+    if (!endDate || !extensionMonths || isNaN(parseInt(extensionMonths, 10))) return '';
+    const d = new Date(endDate);
+    d.setMonth(d.getMonth() + parseInt(extensionMonths, 10));
+    return d.toISOString().split('T')[0];
+  };
+
   // Compute end_date from start_date + duration_months
   const computeContractEndDate = (startDate, durationMonths) => {
     if (!startDate || !durationMonths) return '';
@@ -448,6 +463,36 @@ const EmployeeDetail = () => {
     } finally {
       setTerminateSaving(false);
     }
+  };
+
+  const submitExtend = async () => {
+    const months = parseInt(extendForm.extension_months, 10);
+    if (!months || months < 1 || months > 24) {
+      toast.error('Extension duration must be between 1 and 24 months');
+      return;
+    }
+    if (extendForm.update_salary && (!extendForm.new_salary || parseFloat(extendForm.new_salary) <= 0)) {
+      toast.error('Please enter a valid new salary amount');
+      return;
+    }
+    setExtendSaving(true);
+    try {
+      const result = await employeeService.extendContract(extendTarget.id, extendForm);
+      setExtendTarget(null);
+      setExtendForm({ extension_months: '3', update_salary: false, new_salary: '', notes: '' });
+      refresh('contracts');
+      queryClient.invalidateQueries({ queryKey: ['employee', id] });
+      toast.success(`Contract extended. ${result.new_contract.contract_number} active until ${result.new_contract.end_date}`);
+    } catch (error) {
+      toast.error(formatApiError(error, 'Failed to extend contract'));
+    } finally {
+      setExtendSaving(false);
+    }
+  };
+
+  const openExtend = (contract) => {
+    setExtendTarget(contract);
+    setExtendForm({ extension_months: '3', update_salary: false, new_salary: String(contract.salary_amount || ''), notes: '' });
   };
 
   const openRenew = (contract) => {
@@ -776,6 +821,111 @@ const EmployeeDetail = () => {
             </div>
           )}
 
+          {/* Extend Contract Modal */}
+          {extendTarget && (
+            <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">
+              <Card className="w-full max-w-lg">
+                <CardHeader className="pb-3">
+                  <div className="flex items-center justify-between">
+                    <CardTitle className="text-lg text-blue-700">Extend Contract — {employee?.first_name} {employee?.last_name}</CardTitle>
+                    <button onClick={() => setExtendTarget(null)} className="text-slate-400 hover:text-slate-600"><X className="w-5 h-5" /></button>
+                  </div>
+                </CardHeader>
+                <CardContent className="space-y-4">
+                  {/* Current contract summary */}
+                  <div className="p-3 bg-slate-50 border border-slate-200 rounded-lg text-sm space-y-1">
+                    <div className="flex justify-between"><span className="text-slate-500">Contract No:</span><span className="font-medium">{extendTarget.contract_number}</span></div>
+                    <div className="flex justify-between"><span className="text-slate-500">Current end date:</span><span className="font-medium">{extendTarget.end_date ? new Date(extendTarget.end_date).toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' }) : '—'}</span></div>
+                    <div className="flex justify-between"><span className="text-slate-500">Current salary:</span><span className="font-medium">{formatTZS(extendTarget.salary_amount)}</span></div>
+                  </div>
+
+                  {/* Extension months */}
+                  <div className="space-y-1">
+                    <Label>Extend by how many months? <span className="text-red-500">*</span></Label>
+                    <Input
+                      type="number"
+                      min="1"
+                      max="24"
+                      value={extendForm.extension_months}
+                      onChange={e => setExtendForm(f => ({ ...f, extension_months: e.target.value }))}
+                      placeholder="e.g. 3"
+                    />
+                    {extendTarget.end_date && extendForm.extension_months && (
+                      <p className="text-xs text-slate-500">
+                        New contract will run from{' '}
+                        <span className="font-medium">{new Date(extendTarget.end_date).toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' })}</span>
+                        {' '}to{' '}
+                        <span className="font-medium text-blue-700">
+                          {(() => { const d = computeExtendedEndDate(extendTarget.end_date, extendForm.extension_months); return d ? new Date(d).toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' }) : '—'; })()}
+                        </span>
+                      </p>
+                    )}
+                  </div>
+
+                  {/* Salary toggle */}
+                  <div className="space-y-2">
+                    <Label>Salary</Label>
+                    <div className="flex flex-col gap-2">
+                      <label className="flex items-center gap-2 cursor-pointer">
+                        <input type="radio" name="salary_choice" checked={!extendForm.update_salary} onChange={() => setExtendForm(f => ({ ...f, update_salary: false }))} />
+                        <span className="text-sm">Keep current salary ({formatTZS(extendTarget.salary_amount)})</span>
+                      </label>
+                      <label className="flex items-center gap-2 cursor-pointer">
+                        <input type="radio" name="salary_choice" checked={extendForm.update_salary} onChange={() => setExtendForm(f => ({ ...f, update_salary: true }))} />
+                        <span className="text-sm">Update salary</span>
+                      </label>
+                    </div>
+                    {extendForm.update_salary && (
+                      <div className="space-y-1 pl-5">
+                        <Label className="text-xs text-slate-500">New Salary (TZS) <span className="text-red-500">*</span></Label>
+                        <Input
+                          type="number"
+                          min="0"
+                          value={extendForm.new_salary}
+                          onChange={e => setExtendForm(f => ({ ...f, new_salary: e.target.value }))}
+                          placeholder="0.00"
+                        />
+                        {extendForm.new_salary && extendTarget.salary_amount && (
+                          <p className="text-xs text-slate-500">
+                            Change: {formatTZS(extendTarget.salary_amount)} → <span className="font-medium text-blue-700">{formatTZS(parseFloat(extendForm.new_salary) || 0)}</span>
+                          </p>
+                        )}
+                      </div>
+                    )}
+                  </div>
+
+                  {/* Notes */}
+                  <div className="space-y-1">
+                    <Label>Notes (optional)</Label>
+                    <Textarea value={extendForm.notes} onChange={e => setExtendForm(f => ({ ...f, notes: e.target.value }))} placeholder="Optional notes for the extension" rows={2} />
+                  </div>
+
+                  {/* Live preview */}
+                  {extendForm.extension_months && extendTarget.end_date && (
+                    <div className="p-3 bg-blue-50 border border-blue-200 rounded-lg text-sm space-y-1">
+                      <p className="font-medium text-blue-800 text-xs uppercase tracking-wide mb-2">New Contract Preview</p>
+                      <div className="flex justify-between"><span className="text-slate-500">Start:</span><span>{new Date(extendTarget.end_date).toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' })}</span></div>
+                      <div className="flex justify-between"><span className="text-slate-500">End:</span><span className="font-medium text-blue-700">{(() => { const d = computeExtendedEndDate(extendTarget.end_date, extendForm.extension_months); return d ? new Date(d).toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' }) : '—'; })()}</span></div>
+                      <div className="flex justify-between"><span className="text-slate-500">Duration:</span><span>{extendForm.extension_months} months</span></div>
+                      <div className="flex justify-between"><span className="text-slate-500">Salary:</span><span>{extendForm.update_salary && extendForm.new_salary ? formatTZS(parseFloat(extendForm.new_salary)) : formatTZS(extendTarget.salary_amount)}</span></div>
+                    </div>
+                  )}
+
+                  <div className="flex gap-3 justify-end pt-2">
+                    <Button variant="outline" onClick={() => setExtendTarget(null)}>Cancel</Button>
+                    <Button className="bg-blue-600 hover:bg-blue-700 text-white" onClick={submitExtend} disabled={extendSaving}>
+                      {extendSaving ? <Loader2 className="w-4 h-4 animate-spin" /> : 'Extend Contract'}
+                    </Button>
+                  </div>
+
+                  <p className="text-xs text-slate-400 text-center">
+                    The current contract will be closed and a new contract created starting {extendTarget.end_date ? new Date(extendTarget.end_date).toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' }) : '—'}.
+                  </p>
+                </CardContent>
+              </Card>
+            </div>
+          )}
+
           {/* Active Contract */}
           {contractsQuery.isLoading ? (
             <div className="flex justify-center py-8"><Loader2 className="w-6 h-6 animate-spin text-slate-400" /></div>
@@ -789,11 +939,18 @@ const EmployeeDetail = () => {
                       <div className="flex items-center gap-2 flex-wrap">
                         <span className="font-semibold text-slate-900">{activeContract.contract_number}</span>
                         <Badge className={contractStatusColors[activeContract.status]}>Active</Badge>
+                        {activeContract.is_extension && (
+                          <Badge className="bg-blue-100 text-blue-700 border-blue-200 text-xs">Extension</Badge>
+                        )}
                         <span className="text-sm text-slate-500">{activeContract.duration_months} months</span>
                       </div>
                       <p className="text-sm text-slate-600 mt-1">
                         {formatDate(activeContract.start_date)} → <span className="font-medium text-slate-800">Contract ends: {activeContract.end_date ? new Date(activeContract.end_date).toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' }) : '-'}</span>
                       </p>
+                      {activeContract.is_extension && activeContract.extended_from_id && (() => {
+                        const parent = contracts.find(c => c.id === activeContract.extended_from_id);
+                        return parent ? <p className="text-xs text-blue-600 mt-0.5">Extended from {parent.contract_number}</p> : null;
+                      })()}
                     </div>
                   </div>
                   <div className="flex gap-2 flex-shrink-0">
@@ -807,6 +964,9 @@ const EmployeeDetail = () => {
                     ) : (
                       <>
                         <Button size="sm" variant="outline" onClick={() => { setEditingContractId(activeContract.id); setContractEditForm({ salary_amount: String(activeContract.salary_amount || ''), notes: activeContract.notes || '' }); }}>Edit</Button>
+                        {canExtend && (
+                          <Button size="sm" variant="outline" className="text-blue-600 hover:text-blue-700 hover:bg-blue-50" onClick={() => openExtend(activeContract)}>Extend</Button>
+                        )}
                         <Button size="sm" variant="outline" className="text-red-600 hover:text-red-700 hover:bg-red-50" onClick={() => setTerminateTarget(activeContract)}>Terminate</Button>
                       </>
                     )}
@@ -948,11 +1108,22 @@ const EmployeeDetail = () => {
                           <Badge variant="outline" className={contractStatusColors[contract.status] || 'bg-slate-100 text-slate-600'}>
                             {contract.status === 'mutual_termination' ? 'Mutual Termination' : contract.status.charAt(0).toUpperCase() + contract.status.slice(1)}
                           </Badge>
-                          {contract.auto_expired && <span className="text-xs text-slate-400 bg-slate-100 px-2 py-0.5 rounded">Auto-expired</span>}
+                          {contract.is_extension && (
+                            <span className="text-xs text-blue-600 bg-blue-50 border border-blue-200 px-2 py-0.5 rounded">Extension</span>
+                          )}
+                          {contract.auto_expired && !contract.superseded_by && <span className="text-xs text-slate-400 bg-slate-100 px-2 py-0.5 rounded">Auto-expired</span>}
                         </div>
                         <p className="text-sm text-slate-500 mt-1">{contract.duration_months} months · {formatDate(contract.start_date)} – {formatDate(contract.end_date)}</p>
                         <p className="text-sm text-slate-600">{formatTZS(contract.salary_amount)}{contract.job_title_on_contract ? ` · ${contract.job_title_on_contract}` : ''}</p>
-                        {contract.termination_reason && (
+                        {contract.is_extension && contract.extended_from_id && (() => {
+                          const parent = contracts.find(c => c.id === contract.extended_from_id);
+                          return parent ? <p className="text-xs text-blue-600 mt-0.5">Extended from {parent.contract_number}</p> : null;
+                        })()}
+                        {contract.superseded_by && (() => {
+                          const child = contracts.find(c => c.id === contract.superseded_by);
+                          return child ? <p className="text-xs text-slate-500 mt-0.5">Extended to {child.contract_number}</p> : null;
+                        })()}
+                        {contract.termination_reason && !contract.superseded_by && (
                           <p className="text-xs text-slate-500 mt-1 italic">Reason: {contract.termination_reason}</p>
                         )}
                         {contract.termination_date && (

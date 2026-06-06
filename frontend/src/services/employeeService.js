@@ -182,6 +182,15 @@ const employeeService = {
     const response = await api.post(`/contracts/${contractId}/renew`, payload);
     return response.data;
   },
+  extendContract: async (contractId, data) => {
+    const response = await api.post(`/contracts/${contractId}/extend`, {
+      extension_months: Number(data.extension_months),
+      update_salary: Boolean(data.update_salary),
+      new_salary: data.update_salary && data.new_salary ? Number(data.new_salary) : undefined,
+      notes: data.notes || null,
+    });
+    return response.data;
+  },
   runExpiryCheck: async () => {
     const response = await api.post('/contracts/run-expiry-check');
     return response.data;

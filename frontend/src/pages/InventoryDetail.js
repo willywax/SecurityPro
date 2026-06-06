@@ -98,6 +98,7 @@ const InventoryDetail = () => {
       page_size: 100,
     }),
     enabled: modal === 'issue' && form.issued_to_type === 'employee',
+    staleTime: 30_000,
   });
 
   const sitesQuery = useQuery({

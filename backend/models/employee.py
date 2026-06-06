@@ -228,6 +228,9 @@ class EmployeeContract(BaseModel):
     terminated_by = Column(UUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
     auto_expired = Column(Boolean, default=False, nullable=False)
     superseded_by = Column(UUID(as_uuid=True), ForeignKey("employee_contracts.id", ondelete="SET NULL"), nullable=True)
+    # Extension fields
+    extended_from_id = Column(UUID(as_uuid=True), ForeignKey("employee_contracts.id", ondelete="SET NULL"), nullable=True, index=True)
+    is_extension = Column(Boolean, default=False, nullable=False)
 
     # Relationships
     employee = relationship("Employee", back_populates="contracts")
