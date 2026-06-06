@@ -8,7 +8,8 @@ import { Textarea } from '../components/ui/textarea';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '../components/ui/select';
 import { Card, CardContent, CardHeader, CardTitle } from '../components/ui/card';
 import { Badge } from '../components/ui/badge';
-import { ArrowLeft, Loader2, Save, Trash2, Edit, Building2 } from 'lucide-react';
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '../components/ui/table';
+import { ArrowLeft, Loader2, Save, Trash2, Edit, Building2, MapPin, Plus } from 'lucide-react';
 import { toast } from 'sonner';
 import clientService from '@/services/clientService';
 import { formatApiError } from '@/utils/errors';
@@ -16,6 +17,12 @@ import { formatApiError } from '@/utils/errors';
 const emptyForm = { client_name: '', contact_person: '', phone_1: '', phone_2: '', email: '', billing_email: '', address: '', status: 'active', notes: '' };
 const phonePattern = /^(\+255|0)[67]\d{8}$/;
 const emailPattern = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+
+const STATUS_BADGE = {
+  active: 'bg-emerald-100 text-emerald-700 border-emerald-200',
+  inactive: 'bg-red-100 text-red-700 border-red-200',
+  under_review: 'bg-amber-100 text-amber-700 border-amber-200',
+};
 
 const ClientDetail = () => {
   const { id } = useParams();
@@ -29,6 +36,12 @@ const ClientDetail = () => {
   const clientQuery = useQuery({
     queryKey: ['client', id],
     queryFn: () => clientService.getById(id),
+    enabled: !isCreate,
+  });
+
+  const sitesQuery = useQuery({
+    queryKey: ['client-sites', id],
+    queryFn: () => clientService.getSites(id),
     enabled: !isCreate,
   });
 
@@ -47,7 +60,6 @@ const ClientDetail = () => {
 
   const cleanPayload = (data) => {
     const cleaned = { ...data };
-    // Replace empty strings with null so EmailStr fields pass backend validation
     ['email', 'billing_email', 'phone_1', 'phone_2', 'contact_person', 'address', 'notes'].forEach((f) => {
       if (cleaned[f] === '') cleaned[f] = null;
     });
@@ -97,6 +109,8 @@ const ClientDetail = () => {
   if (clientQuery.isError) return <Card><CardContent className="py-12 text-center text-red-600">{formatApiError(clientQuery.error, 'Failed to load client')}</CardContent></Card>;
 
   const client = clientQuery.data;
+  const sites = sitesQuery.data?.sites || [];
+  const summary = sitesQuery.data?.summary;
 
   return (
     <div className="space-y-6" data-testid="client-detail-page">
@@ -156,6 +170,115 @@ const ClientDetail = () => {
           )}
         </CardContent>
       </Card>
+
+      {/* Sites Section — only shown for existing clients */}
+      {!isCreate && (
+        <div className="space-y-4">
+          <div className="flex items-center justify-between">
+            <h2 className="text-lg font-semibold text-slate-900 flex items-center gap-2">
+              <MapPin className="w-5 h-5 text-slate-500" />
+              Sites
+              {summary && <span className="text-sm font-normal text-slate-500">({summary.total_sites})</span>}
+            </h2>
+            <Link to={`/sites/new?client_id=${id}`}>
+              <Button size="sm" variant="outline">
+                <Plus className="w-4 h-4 mr-1" />Add Site
+              </Button>
+            </Link>
+          </div>
+
+          {/* Summary cards — only when sites exist */}
+          {summary && summary.total_sites > 0 && (
+            <div className="grid grid-cols-3 gap-4">
+              {[
+                { label: 'Total Sites', value: summary.total_sites, color: 'text-slate-900' },
+                { label: 'Active', value: summary.active_sites, color: 'text-emerald-700' },
+                { label: 'Inactive', value: summary.inactive_sites, color: 'text-red-700' },
+              ].map(({ label, value, color }) => (
+                <Card key={label}>
+                  <CardContent className="p-4">
+                    <p className="text-xs text-slate-500 uppercase tracking-wide">{label}</p>
+                    <p className={`text-2xl font-bold mt-1 ${color}`}>{value}</p>
+                  </CardContent>
+                </Card>
+              ))}
+            </div>
+          )}
+
+          {/* Sites table */}
+          <Card>
+            {sitesQuery.isLoading ? (
+              <CardContent className="py-8">
+                <div className="space-y-3">
+                  {[1, 2, 3].map(i => (
+                    <div key={i} className="h-10 bg-slate-100 rounded animate-pulse" />
+                  ))}
+                </div>
+              </CardContent>
+            ) : sites.length === 0 ? (
+              <CardContent className="py-12 text-center space-y-3">
+                <MapPin className="w-10 h-10 text-slate-300 mx-auto" />
+                <p className="text-slate-500 font-medium">No sites for this client yet.</p>
+                <Link to={`/sites/new?client_id=${id}`}>
+                  <Button variant="outline" size="sm">
+                    <Plus className="w-4 h-4 mr-1" />Add Site
+                  </Button>
+                </Link>
+              </CardContent>
+            ) : (
+              <Table>
+                <TableHeader>
+                  <TableRow>
+                    <TableHead>Site Name</TableHead>
+                    <TableHead>Region</TableHead>
+                    <TableHead>Zone</TableHead>
+                    <TableHead>Status</TableHead>
+                    <TableHead>Contact</TableHead>
+                    <TableHead className="w-20">Action</TableHead>
+                  </TableRow>
+                </TableHeader>
+                <TableBody>
+                  {sites.map((site) => (
+                    <TableRow
+                      key={site.id}
+                      className="cursor-pointer hover:bg-slate-50"
+                      onClick={() => navigate(`/sites/${site.id}`)}
+                    >
+                      <TableCell>
+                        <Link
+                          to={`/sites/${site.id}`}
+                          className="text-blue-600 hover:underline font-medium"
+                          onClick={e => e.stopPropagation()}
+                        >
+                          {site.site_name}
+                        </Link>
+                        <span className="ml-2 text-xs text-slate-400 font-mono">{site.site_id}</span>
+                      </TableCell>
+                      <TableCell className="text-slate-600">{site.region_name || '—'}</TableCell>
+                      <TableCell className="text-slate-600">{site.zone_name || '—'}</TableCell>
+                      <TableCell>
+                        <Badge className={`capitalize ${STATUS_BADGE[site.status] || 'bg-slate-100 text-slate-600'}`}>
+                          {site.status.replace('_', ' ')}
+                        </Badge>
+                      </TableCell>
+                      <TableCell className="text-slate-600 text-sm">
+                        {site.contact_person ? (
+                          <span>{site.contact_person}{site.contact_phone && <><br /><span className="text-slate-400">{site.contact_phone}</span></>}</span>
+                        ) : '—'}
+                      </TableCell>
+                      <TableCell onClick={e => e.stopPropagation()}>
+                        <Link to={`/sites/${site.id}`}>
+                          <Button size="sm" variant="outline">View</Button>
+                        </Link>
+                      </TableCell>
+                    </TableRow>
+                  ))}
+                </TableBody>
+              </Table>
+            )}
+          </Card>
+        </div>
+      )}
     </div>
   );
 };

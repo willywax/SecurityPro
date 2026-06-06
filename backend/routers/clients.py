@@ -72,6 +72,31 @@ class ClientListResponse(BaseModel):
     total_pages: int
 
 
+class ClientSiteItem(BaseModel):
+    id: UUID
+    site_id: str
+    site_name: str
+    region_name: Optional[str] = None
+    zone_name: Optional[str] = None
+    status: str
+    contact_person: Optional[str] = None
+    contact_phone: Optional[str] = None
+
+    class Config:
+        from_attributes = True
+
+
+class ClientSitesSummary(BaseModel):
+    total_sites: int
+    active_sites: int
+    inactive_sites: int
+
+
+class ClientSitesResponse(BaseModel):
+    sites: List[ClientSiteItem]
+    summary: ClientSitesSummary
+
+
 class MessageResponse(BaseModel):
     message: str
 
@@ -189,6 +214,71 @@ async def get_clients(
         page=page,
         page_size=page_size,
         total_pages=(total + page_size - 1) // page_size
+    )
+
+
+@router.get("/{client_id}/sites", response_model=ClientSitesResponse)
+async def get_client_sites(
+    client_id: UUID,
+    db: AsyncSession = Depends(get_db),
+    token_data: dict = Depends(get_token_data),
+):
+    """Return all sites for a client with region/zone enrichment and summary counts."""
+    from models.site import Site
+    from models.zone import Region, Zone
+
+    org_id = UUID(token_data.get("org_id"))
+
+    client_result = await db.execute(
+        select(Client).where(Client.id == client_id, Client.org_id == org_id)
+    )
+    if not client_result.scalar_one_or_none():
+        raise HTTPException(status_code=404, detail="Client not found")
+
+    result = await db.execute(
+        select(Site)
+        .where(Site.client_id == client_id, Site.org_id == org_id)
+        .order_by(Site.site_name)
+    )
+    sites = result.scalars().all()
+
+    region_ids = {s.region_id for s in sites if s.region_id}
+    regions_by_id: dict = {}
+    zones_by_id: dict = {}
+
+    if region_ids:
+        regions = (await db.execute(select(Region).where(Region.id.in_(region_ids)))).scalars().all()
+        regions_by_id = {r.id: r for r in regions}
+        zone_ids = {r.zone_id for r in regions if r.zone_id}
+        if zone_ids:
+            zones = (await db.execute(select(Zone).where(Zone.id.in_(zone_ids)))).scalars().all()
+            zones_by_id = {z.id: z for z in zones}
+
+    enriched = []
+    for site in sites:
+        region = regions_by_id.get(site.region_id)
+        zone = zones_by_id.get(region.zone_id) if region else None
+        enriched.append(ClientSiteItem(
+            id=site.id,
+            site_id=site.site_id,
+            site_name=site.site_name,
+            region_name=region.region_name if region else None,
+            zone_name=zone.zone_name if zone else None,
+            status=site.status.value,
+            contact_person=site.contact_person,
+            contact_phone=site.contact_phone,
+        ))
+
+    active_count = sum(1 for s in sites if s.status.value == "active")
+    inactive_count = sum(1 for s in sites if s.status.value != "active")
+
+    return ClientSitesResponse(
+        sites=enriched,
+        summary=ClientSitesSummary(
+            total_sites=len(sites),
+            active_sites=active_count,
+            inactive_sites=inactive_count,
+        ),
     )
 
 
