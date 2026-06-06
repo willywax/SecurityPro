@@ -60,6 +60,8 @@ const PayrollDetail = () => {
     notes: '',
   });
   const [saving, setSaving] = useState(false);
+  const [statusChanging, setStatusChanging] = useState(false);
+  const [deleting, setDeleting] = useState(false);
 
   useEffect(() => {
     const fetchPayroll = async () => {
@@ -123,6 +125,8 @@ const PayrollDetail = () => {
   };
 
   const handleStatusChange = async (newStatus) => {
+    if (statusChanging) return;
+    setStatusChanging(true);
     try {
       const r = await api.put(`/payroll/${id}`, { status: newStatus });
       setPayroll(r.data);
@@ -130,10 +134,14 @@ const PayrollDetail = () => {
     } catch (err) {
       const detail = err.response?.data?.detail;
       toast.error(typeof detail === 'string' ? detail : 'Failed to update status');
+    } finally {
+      setStatusChanging(false);
     }
   };
 
   const handleDelete = async () => {
+    if (deleting) return;
+    setDeleting(true);
     try {
       await api.delete(`/payroll/${id}`);
       toast.success('Payroll record deleted');
@@ -141,6 +149,8 @@ const PayrollDetail = () => {
     } catch (err) {
       const detail = err.response?.data?.detail;
       toast.error(typeof detail === 'string' ? detail : 'Failed to delete');
+    } finally {
+      setDeleting(false);
     }
   };
 
@@ -192,9 +202,10 @@ const PayrollDetail = () => {
                 variant="outline"
                 className="border-blue-200 text-blue-700 hover:bg-blue-50"
                 onClick={() => handleStatusChange('approved')}
+                disabled={statusChanging}
                 data-testid="btn-approve"
               >
-                <CheckCircle className="w-4 h-4 mr-2" />
+                {statusChanging ? <Loader2 className="w-4 h-4 mr-2 animate-spin" /> : <CheckCircle className="w-4 h-4 mr-2" />}
                 Approve
               </Button>
             )}
@@ -203,9 +214,10 @@ const PayrollDetail = () => {
                 variant="outline"
                 className="border-emerald-200 text-emerald-700 hover:bg-emerald-50"
                 onClick={() => handleStatusChange('paid')}
+                disabled={statusChanging}
                 data-testid="btn-mark-paid"
               >
-                <DollarSign className="w-4 h-4 mr-2" />
+                {statusChanging ? <Loader2 className="w-4 h-4 mr-2 animate-spin" /> : <DollarSign className="w-4 h-4 mr-2" />}
                 Mark as Paid
               </Button>
             )}
@@ -234,9 +246,10 @@ const PayrollDetail = () => {
                     <AlertDialogAction
                       onClick={handleDelete}
                       className="bg-red-600 hover:bg-red-700"
+                      disabled={deleting}
                       data-testid="btn-confirm-delete"
                     >
-                      Delete
+                      {deleting ? <><Loader2 className="w-4 h-4 mr-2 animate-spin" />Deleting...</> : 'Delete'}
                     </AlertDialogAction>
                   </AlertDialogFooter>
                 </AlertDialogContent>

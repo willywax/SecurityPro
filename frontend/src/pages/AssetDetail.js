@@ -104,6 +104,17 @@ const DetailsTab = ({ asset, isCreate, onSaved, onDeleted, api, assetId }) => {
   const [formData, setFormData] = useState(isCreate ? emptyAssetForm : asset || emptyAssetForm);
   const [errors, setErrors] = useState({});
   const [saving, setSaving] = useState(false);
+  const [deleting, setDeleting] = useState(false);
+
+  const handleDeleteConfirm = async () => {
+    if (deleting) return;
+    setDeleting(true);
+    try {
+      await onDeleted();
+    } catch {
+      setDeleting(false);
+    }
+  };
 
   useEffect(() => {
     if (asset && !isCreate) {
@@ -287,8 +298,8 @@ const DetailsTab = ({ asset, isCreate, onSaved, onDeleted, api, assetId }) => {
               </AlertDialogHeader>
               <AlertDialogFooter>
                 <AlertDialogCancel>Cancel</AlertDialogCancel>
-                <AlertDialogAction onClick={onDeleted} className="bg-red-600 hover:bg-red-700" data-testid="btn-confirm-delete">
-                  Delete
+                <AlertDialogAction onClick={handleDeleteConfirm} className="bg-red-600 hover:bg-red-700" disabled={deleting} data-testid="btn-confirm-delete">
+                  {deleting ? <><Loader2 className="w-4 h-4 mr-2 animate-spin" />Deleting...</> : 'Delete'}
                 </AlertDialogAction>
               </AlertDialogFooter>
             </AlertDialogContent>

@@ -553,6 +553,8 @@ const InvoiceDetail = () => {
   const [org, setOrg] = useState(null);
   const [loading, setLoading] = useState(true);
   const [isEditing, setIsEditing] = useState(false);
+  const [statusChanging, setStatusChanging] = useState(false);
+  const [deleting, setDeleting] = useState(false);
 
   const fetchData = useCallback(async () => {
     try {
@@ -577,6 +579,8 @@ const InvoiceDetail = () => {
   useEffect(() => { fetchData(); }, [fetchData]);
 
   const handleStatusChange = async (newStatus) => {
+    if (statusChanging) return;
+    setStatusChanging(true);
     try {
       const r = await api.put(`/invoices/${id}/status`, { status: newStatus });
       setInvoice(r.data);
@@ -584,10 +588,14 @@ const InvoiceDetail = () => {
     } catch (err) {
       const detail = err.response?.data?.detail;
       toast.error(typeof detail === 'string' ? detail : 'Failed to update status');
+    } finally {
+      setStatusChanging(false);
     }
   };
 
   const handleDelete = async () => {
+    if (deleting) return;
+    setDeleting(true);
     try {
       await api.delete(`/invoices/${id}`);
       toast.success('Invoice deleted');
@@ -595,6 +603,8 @@ const InvoiceDetail = () => {
     } catch (err) {
       const detail = err.response?.data?.detail;
       toast.error(typeof detail === 'string' ? detail : 'Failed to delete invoice');
+    } finally {
+      setDeleting(false);
     }
   };
 
@@ -655,9 +665,10 @@ const InvoiceDetail = () => {
                   size="sm"
                   className="border-blue-200 text-blue-700 hover:bg-blue-50"
                   onClick={() => handleStatusChange('sent')}
+                  disabled={statusChanging}
                   data-testid="btn-mark-sent"
                 >
-                  <Send className="w-4 h-4 mr-2" />Mark Sent
+                  {statusChanging ? <Loader2 className="w-4 h-4 mr-2 animate-spin" /> : <Send className="w-4 h-4 mr-2" />}Mark Sent
                 </Button>
                 <Button
                   variant="outline"
@@ -687,8 +698,8 @@ const InvoiceDetail = () => {
                     </AlertDialogHeader>
                     <AlertDialogFooter>
                       <AlertDialogCancel>Cancel</AlertDialogCancel>
-                      <AlertDialogAction onClick={handleDelete} className="bg-red-600 hover:bg-red-700" data-testid="btn-confirm-delete">
-                        Delete
+                      <AlertDialogAction onClick={handleDelete} className="bg-red-600 hover:bg-red-700" disabled={deleting} data-testid="btn-confirm-delete">
+                        {deleting ? <><Loader2 className="w-4 h-4 mr-2 animate-spin" />Deleting...</> : 'Delete'}
                       </AlertDialogAction>
                     </AlertDialogFooter>
                   </AlertDialogContent>
@@ -703,18 +714,20 @@ const InvoiceDetail = () => {
                   size="sm"
                   className="border-emerald-200 text-emerald-700 hover:bg-emerald-50"
                   onClick={() => handleStatusChange('paid')}
+                  disabled={statusChanging}
                   data-testid="btn-mark-paid"
                 >
-                  <CheckCircle className="w-4 h-4 mr-2" />Mark Paid
+                  {statusChanging ? <Loader2 className="w-4 h-4 mr-2 animate-spin" /> : <CheckCircle className="w-4 h-4 mr-2" />}Mark Paid
                 </Button>
                 <Button
                   variant="outline"
                   size="sm"
                   className="border-red-200 text-red-700 hover:bg-red-50"
                   onClick={() => handleStatusChange('overdue')}
+                  disabled={statusChanging}
                   data-testid="btn-mark-overdue"
                 >
-                  <AlertCircle className="w-4 h-4 mr-2" />Mark Overdue
+                  {statusChanging ? <Loader2 className="w-4 h-4 mr-2 animate-spin" /> : <AlertCircle className="w-4 h-4 mr-2" />}Mark Overdue
                 </Button>
               </>
             )}
@@ -725,9 +738,10 @@ const InvoiceDetail = () => {
                 size="sm"
                 className="border-emerald-200 text-emerald-700 hover:bg-emerald-50"
                 onClick={() => handleStatusChange('paid')}
+                disabled={statusChanging}
                 data-testid="btn-mark-paid-overdue"
               >
-                <CheckCircle className="w-4 h-4 mr-2" />Mark Paid
+                {statusChanging ? <Loader2 className="w-4 h-4 mr-2 animate-spin" /> : <CheckCircle className="w-4 h-4 mr-2" />}Mark Paid
               </Button>
             )}
           </div>

@@ -154,6 +154,11 @@ const EmployeeDetail = () => {
   const [showReturnModal, setShowReturnModal] = useState(false);
   // keyed by issuance_id: { action: 'skip'|'returning'|'absconded', qty: string, condition: 'good', notes: '' }
   const [returnState, setReturnState] = useState({});
+  const [refereeSaving, setRefereeSaving] = useState(false);
+  const [kinSaving, setKinSaving] = useState(false);
+  const [historySaving, setHistorySaving] = useState(false);
+  const [bankSaving, setBankSaving] = useState(false);
+  const [deletingDocId, setDeletingDocId] = useState(null);
 
   const employeeQuery = useQuery({ queryKey: ['employee', id], queryFn: () => employeeService.getById(id) });
   const regionsQuery = useQuery({ queryKey: ['regions', 'employee-form'], queryFn: () => regionService.getAll({ status_filter: 'active' }) });
@@ -351,7 +356,8 @@ const EmployeeDetail = () => {
       toast.error('Please fix the referee form errors');
       return;
     }
-
+    if (refereeSaving) return;
+    setRefereeSaving(true);
     try {
       await employeeService.addReferee(id, refereeForm);
       setRefereeForm(DEFAULT_REFEREE_FORM);
@@ -360,6 +366,8 @@ const EmployeeDetail = () => {
       toast.success('Referee added');
     } catch (error) {
       toast.error(formatApiError(error, 'Failed to add referee'));
+    } finally {
+      setRefereeSaving(false);
     }
   };
 
@@ -370,7 +378,8 @@ const EmployeeDetail = () => {
       toast.error('Please fix the next of kin form errors');
       return;
     }
-
+    if (kinSaving) return;
+    setKinSaving(true);
     try {
       await employeeService.addNextOfKin(id, kinForm);
       setKinForm(DEFAULT_KIN_FORM);
@@ -379,6 +388,8 @@ const EmployeeDetail = () => {
       toast.success('Next of kin added');
     } catch (error) {
       toast.error(formatApiError(error, 'Failed to add next of kin'));
+    } finally {
+      setKinSaving(false);
     }
   };
 
@@ -699,7 +710,7 @@ const EmployeeDetail = () => {
               <Input type="date" value={historyForm.start_date} onChange={(event) => setHistoryForm((current) => ({ ...current, start_date: event.target.value }))} />
               <Input type="date" value={historyForm.end_date} onChange={(event) => setHistoryForm((current) => ({ ...current, end_date: event.target.value }))} />
               <Textarea className="md:col-span-2" placeholder="Notes" value={historyForm.notes} onChange={(event) => setHistoryForm((current) => ({ ...current, notes: event.target.value }))} />
-              <div className="md:col-span-2 flex justify-end"><Button onClick={() => employeeService.addEmploymentHistory(id, historyForm).then(() => { setHistoryForm({ employer_name: '', job_title: '', start_date: '', end_date: '', reason_for_leaving: '', notes: '' }); refresh('employment-history'); toast.success('History added'); }).catch(error => toast.error(formatApiError(error, 'Failed to add history')))}><Plus className="w-4 h-4 mr-2" />Add</Button></div>
+              <div className="md:col-span-2 flex justify-end"><Button disabled={historySaving} onClick={async () => { if (historySaving) return; setHistorySaving(true); try { await employeeService.addEmploymentHistory(id, historyForm); setHistoryForm({ employer_name: '', job_title: '', start_date: '', end_date: '', reason_for_leaving: '', notes: '' }); refresh('employment-history'); toast.success('History added'); } catch (error) { toast.error(formatApiError(error, 'Failed to add history')); } finally { setHistorySaving(false); } }}>{historySaving ? <><Loader2 className="w-4 h-4 mr-2 animate-spin" />Adding...</> : <><Plus className="w-4 h-4 mr-2" />Add</>}</Button></div>
             </CardContent>
           </Card>}
           <Section loading={historyQuery.isLoading} items={historyQuery.data} emptyText="No employment history" render={(item) => (
@@ -716,7 +727,7 @@ const EmployeeDetail = () => {
               <Input placeholder="Branch" value={bankForm.bank_branch} onChange={(event) => setBankForm((current) => ({ ...current, bank_branch: event.target.value }))} />
               <Input placeholder="Account name" value={bankForm.account_name} onChange={(event) => setBankForm((current) => ({ ...current, account_name: event.target.value }))} />
               <Input placeholder="Account number" value={bankForm.account_number} onChange={(event) => setBankForm((current) => ({ ...current, account_number: event.target.value }))} />
-              <div className="md:col-span-2 flex justify-end"><Button onClick={() => employeeService.addBankAccount(id, bankForm).then(() => { setBankForm({ bank_name: '', bank_branch: '', account_name: '', account_number: '' }); refresh('bank-accounts'); toast.success('Bank account added'); }).catch(error => toast.error(formatApiError(error, 'Failed to add bank account')))}><Plus className="w-4 h-4 mr-2" />Add</Button></div>
+              <div className="md:col-span-2 flex justify-end"><Button disabled={bankSaving} onClick={async () => { if (bankSaving) return; setBankSaving(true); try { await employeeService.addBankAccount(id, bankForm); setBankForm({ bank_name: '', bank_branch: '', account_name: '', account_number: '' }); refresh('bank-accounts'); toast.success('Bank account added'); } catch (error) { toast.error(formatApiError(error, 'Failed to add bank account')); } finally { setBankSaving(false); } }}>{bankSaving ? <><Loader2 className="w-4 h-4 mr-2 animate-spin" />Adding...</> : <><Plus className="w-4 h-4 mr-2" />Add</>}</Button></div>
             </CardContent>
           </Card>}
           <Section loading={bankQuery.isLoading} items={bankQuery.data} emptyText="No bank accounts" render={(item) => (
@@ -737,7 +748,7 @@ const EmployeeDetail = () => {
               <LabeledInputField id="referee-occupation" label="Occupation" value={refereeForm.occupation} onChange={(value) => updateRefereeField('occupation', value)} placeholder="Enter occupation" error={refereeErrors.occupation} required />
               <LabeledTextareaField id="referee-address" label="Address" value={refereeForm.address} onChange={(value) => updateRefereeField('address', value)} placeholder="Enter address" error={refereeErrors.address} required className="md:col-span-2" rows={2} />
               <LabeledTextareaField id="referee-notes" label="Notes" value={refereeForm.notes} onChange={(value) => updateRefereeField('notes', value)} placeholder="Optional notes" className="md:col-span-2" rows={3} />
-              <div className="md:col-span-2 flex justify-end"><Button onClick={submitReferee}><Plus className="w-4 h-4 mr-2" />Add</Button></div>
+              <div className="md:col-span-2 flex justify-end"><Button onClick={submitReferee} disabled={refereeSaving}>{refereeSaving ? <><Loader2 className="w-4 h-4 mr-2 animate-spin" />Adding...</> : <><Plus className="w-4 h-4 mr-2" />Add</>}</Button></div>
             </CardContent>
           </Card>}
           <Section loading={refereesQuery.isLoading} items={refereesQuery.data} emptyText="No referees" render={(item) => (
@@ -758,7 +769,7 @@ const EmployeeDetail = () => {
               <LabeledInputField id="kin-occupation" label="Occupation" value={kinForm.occupation} onChange={(value) => updateKinField('occupation', value)} placeholder="Enter occupation" error={kinErrors.occupation} required />
               <LabeledTextareaField id="kin-address" label="Address" value={kinForm.address} onChange={(value) => updateKinField('address', value)} placeholder="Enter address" error={kinErrors.address} required className="md:col-span-2" rows={2} />
               <LabeledTextareaField id="kin-notes" label="Notes" value={kinForm.notes} onChange={(value) => updateKinField('notes', value)} placeholder="Optional notes" className="md:col-span-2" rows={3} />
-              <div className="md:col-span-2 flex justify-end"><Button onClick={submitNextOfKin}><Plus className="w-4 h-4 mr-2" />Add</Button></div>
+              <div className="md:col-span-2 flex justify-end"><Button onClick={submitNextOfKin} disabled={kinSaving}>{kinSaving ? <><Loader2 className="w-4 h-4 mr-2 animate-spin" />Adding...</> : <><Plus className="w-4 h-4 mr-2" />Add</>}</Button></div>
             </CardContent>
           </Card>}
           <Section loading={kinQuery.isLoading} items={kinQuery.data} emptyText="No next of kin" render={(item) => (
@@ -1366,18 +1377,23 @@ const EmployeeDetail = () => {
                           <Button
                             size="sm" variant="ghost"
                             className="text-red-600 hover:text-red-700 hover:bg-red-50" title="Delete"
+                            disabled={deletingDocId === doc.id}
                             onClick={async () => {
                               if (!window.confirm(`Delete "${doc.title || doc.original_filename}"?`)) return;
+                              if (deletingDocId) return;
+                              setDeletingDocId(doc.id);
                               try {
                                 await storageService.deleteDocument(id, doc.id);
                                 refresh('documents');
                                 toast.success('Document deleted');
                               } catch (err) {
                                 toast.error(formatApiError(err, 'Failed to delete document'));
+                              } finally {
+                                setDeletingDocId(null);
                               }
                             }}
                           >
-                            <Trash2 className="w-3 h-3" />
+                            {deletingDocId === doc.id ? <Loader2 className="w-3 h-3 animate-spin" /> : <Trash2 className="w-3 h-3" />}
                           </Button>
                         </div>
                       </div>
