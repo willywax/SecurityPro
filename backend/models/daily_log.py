@@ -1,5 +1,5 @@
 """Daily log models for zone manager shift reporting."""
-from sqlalchemy import Column, String, Date, DateTime, ForeignKey, Text, func
+from sqlalchemy import Column, String, Date, DateTime, ForeignKey, Text, Boolean, UniqueConstraint, func
 from sqlalchemy.orm import relationship
 from sqlalchemy.dialects.postgresql import UUID
 from models.base import BaseModel
@@ -13,13 +13,18 @@ class DailyLog(BaseModel):
     site_id = Column(UUID(as_uuid=True), ForeignKey("sites.id", ondelete="CASCADE"), nullable=False, index=True)
     submitted_by = Column(UUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"), nullable=True, index=True)
     log_date = Column(Date, nullable=False, index=True)
-    shift = Column(String, nullable=False)  # morning|afternoon|night|full_day
     submission_time = Column(DateTime(timezone=True), nullable=False, server_default=func.now())
+    morning_submitted = Column(Boolean, nullable=False, default=False, server_default="false")
+    morning_submitted_at = Column(DateTime(timezone=True), nullable=True)
+    evening_submitted = Column(Boolean, nullable=False, default=False, server_default="false")
+    evening_submitted_at = Column(DateTime(timezone=True), nullable=True)
+    log_status = Column(String, nullable=False, default="incomplete", server_default="incomplete")
     overall_status = Column(String, nullable=False, default="normal", server_default="normal")  # normal|incident|critical
     notes = Column(Text, nullable=True)
 
     attendance = relationship("DailyLogAttendance", back_populates="log", cascade="all, delete-orphan")
     incidents = relationship("DailyLogIncident", back_populates="log", cascade="all, delete-orphan")
+    __table_args__ = (UniqueConstraint("org_id", "site_id", "log_date", name="uq_daily_logs_org_site_date"),)
 
 
 class DailyLogAttendance(BaseModel):
@@ -30,10 +35,14 @@ class DailyLogAttendance(BaseModel):
     employee_id = Column(UUID(as_uuid=True), ForeignKey("employees.id", ondelete="SET NULL"), nullable=True, index=True)
     employee_name = Column(String, nullable=False)  # snapshot at log submission time
     guard_no = Column(String, nullable=True)         # snapshot
-    status = Column(String, nullable=False, default="present", server_default="present")  # present|absent|late|left_early
-    notes = Column(Text, nullable=True)
+    shift_assignment = Column(String, nullable=False, default="both", server_default="both")
+    morning_status = Column(String, nullable=False, default="present", server_default="present")
+    evening_status = Column(String, nullable=False, default="present", server_default="present")
+    morning_notes = Column(Text, nullable=True)
+    evening_notes = Column(Text, nullable=True)
 
     log = relationship("DailyLog", back_populates="attendance")
+    __table_args__ = (UniqueConstraint("log_id", "employee_id", name="uq_daily_log_attendance_employee"),)
 
 
 class DailyLogIncident(BaseModel):

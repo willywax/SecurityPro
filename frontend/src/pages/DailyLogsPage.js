@@ -17,11 +17,11 @@ import zoneService from '@/services/zoneService';
 import siteService from '@/services/siteService';
 import { useZoneScope } from '@/hooks/useZoneScope';
 
-const SHIFT_LABELS = {
-  morning: 'Morning',
-  afternoon: 'Afternoon',
-  night: 'Night',
-  full_day: 'Full Day',
+const LOG_STATUS = {
+  complete: { label: 'Complete', className: 'bg-emerald-100 text-emerald-700 border-emerald-200' },
+  morning_only: { label: 'Evening Pending', className: 'bg-amber-100 text-amber-700 border-amber-200' },
+  evening_only: { label: 'Morning Pending', className: 'bg-amber-100 text-amber-700 border-amber-200' },
+  incomplete: { label: 'Incomplete', className: 'bg-red-100 text-red-700 border-red-200' },
 };
 
 const STATUS_CONFIG = {
@@ -58,6 +58,7 @@ const DailyLogsPage = () => {
   const [siteFilter, setSiteFilter] = useState('all');
   const [dateFrom, setDateFrom] = useState('');
   const [dateTo, setDateTo] = useState('');
+  const [logStatus, setLogStatus] = useState('all');
 
   const zonesQuery = useQuery({
     queryKey: ['zones', 'filter'],
@@ -77,6 +78,7 @@ const DailyLogsPage = () => {
   if (siteFilter !== 'all') params.site_id = siteFilter;
   if (dateFrom) params.date_from = dateFrom;
   if (dateTo) params.date_to = dateTo;
+  if (logStatus !== 'all') params.log_status = logStatus;
 
   const logsQuery = useQuery({
     queryKey: ['daily-logs', params],
@@ -111,6 +113,10 @@ const DailyLogsPage = () => {
 
       {/* Filters */}
       <div className="flex flex-wrap gap-3">
+        <Select value={logStatus} onValueChange={setLogStatus}>
+          <SelectTrigger className="w-[170px]"><SelectValue /></SelectTrigger>
+          <SelectContent><SelectItem value="all">All statuses</SelectItem><SelectItem value="complete">Complete</SelectItem><SelectItem value="incomplete">Incomplete</SelectItem><SelectItem value="pending">Pending</SelectItem></SelectContent>
+        </Select>
         {isFullAccess && (
           <Select value={zoneFilter} onValueChange={(v) => { setZoneFilter(v); setSiteFilter('all'); }}>
             <SelectTrigger className="w-[160px]">
@@ -198,6 +204,7 @@ const DailyLogsPage = () => {
                       <div className="flex items-center gap-2 flex-wrap">
                         <p className="font-semibold text-slate-900 truncate">{log.site_name || 'Unknown Site'}</p>
                         <StatusBadge status={log.overall_status} />
+                        <span className={`inline-flex px-2 py-0.5 rounded text-xs font-medium border ${(LOG_STATUS[log.log_status] || LOG_STATUS.incomplete).className}`}>{(LOG_STATUS[log.log_status] || LOG_STATUS.incomplete).label}</span>
                         {log.incident_count > 0 && (
                           <span className="inline-flex items-center gap-1 text-xs text-amber-600">
                             <AlertTriangle className="w-3 h-3" />
@@ -211,17 +218,18 @@ const DailyLogsPage = () => {
                           {log.zone_name || 'No zone'}
                         </span>
                         <span>{formatDate(log.log_date)}</span>
-                        <span className="capitalize">{SHIFT_LABELS[log.shift] || log.shift}</span>
+                        <span>Morning {log.morning_submitted ? '✓' : '✗'} · Evening {log.evening_submitted ? '✓' : '✗'}</span>
                         <span>{formatTime(log.submission_time)}</span>
                         {log.submitted_by_name && <span>by {log.submitted_by_name}</span>}
                       </div>
                     </div>
 
                     {/* Right: attendance summary */}
-                    <div className="flex items-center gap-1 text-sm shrink-0">
+                    <div className="flex items-center gap-3 text-sm shrink-0">
                       <Users className="w-4 h-4 text-slate-400" />
                       <span className="font-medium text-slate-900">{log.present_count}</span>
                       <span className="text-slate-400">/ {log.total_guards} present</span>
+                      {log.log_status !== 'complete' && <Button size="sm" variant="outline" onClick={e=>{e.preventDefault();navigate(`/daily-logs/new?site_id=${log.site_id}&date=${log.log_date}&shift=${log.morning_submitted?'evening':'morning'}`)}}>Complete Log</Button>}
                     </div>
                   </div>
                 </CardContent>

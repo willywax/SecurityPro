@@ -1047,7 +1047,7 @@ async def bulk_return_assets(
             direction="in",
             reference_type="employee",
             reference_id=employee_id,
-            issued_by=user_id,
+            reference_name=issuance.issued_to_name,
             transaction_date=today,
             notes=ret.notes,
             created_by=user_id,
@@ -1092,7 +1092,7 @@ async def bulk_return_assets(
             direction="out",
             reference_type="employee",
             reference_id=employee_id,
-            issued_by=user_id,
+            reference_name=issuance.issued_to_name,
             transaction_date=today,
             notes=absc.notes or "Guard absconded with asset",
             created_by=user_id,
@@ -2134,7 +2134,7 @@ async def offboard_employee(
             org_id=org_id, item_id=issuance.item_id,
             transaction_type="return", quantity=qty, direction="in",
             reference_type="employee", reference_id=employee_id,
-            issued_by=user_id, transaction_date=today,
+            reference_name=issuance.issued_to_name, transaction_date=today,
             notes=ret.notes, created_by=user_id,
         ))
         processed_return_ids.add(ret.issuance_id)
@@ -2186,7 +2186,7 @@ async def offboard_employee(
             org_id=org_id, item_id=issuance.item_id,
             transaction_type="write_off", quantity=qty_absc, direction="out",
             reference_type="employee", reference_id=employee_id,
-            issued_by=user_id, transaction_date=today,
+            reference_name=issuance.issued_to_name, transaction_date=today,
             notes=note, created_by=user_id,
         ))
         assets_absconded += 1

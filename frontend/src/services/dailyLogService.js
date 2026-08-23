@@ -16,6 +16,11 @@ const dailyLogService = {
     return response.data;
   },
 
+  check: async (siteId, logDate) => {
+    const response = await api.get('/daily-logs/check', { params: { site_id: siteId, log_date: logDate } });
+    return response.data;
+  },
+
   getSiteLogs: async (siteId, params = {}) => {
     const response = await api.get(`/daily-logs/sites/${siteId}`, { params });
     return response.data || [];

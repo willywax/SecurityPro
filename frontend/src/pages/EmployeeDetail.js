@@ -262,6 +262,7 @@ const EmployeeDetail = () => {
       queryClient.setQueryData(['employee', id], data.employee);
       queryClient.invalidateQueries({ queryKey: ['employee', id, 'employment-periods'] });
       queryClient.invalidateQueries({ queryKey: ['employee', id, 'assets'] });
+      queryClient.invalidateQueries({ queryKey: ['inventory'] });
       refresh();
       setShowOffboardModal(false);
       setOffboardStep(1);
@@ -290,6 +291,7 @@ const EmployeeDetail = () => {
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['employee', id, 'assets'] });
       queryClient.invalidateQueries({ queryKey: ['employee', id, 'issued-assets'] });
+      queryClient.invalidateQueries({ queryKey: ['inventory'] });
       setShowReturnModal(false);
       setReturnState({});
       toast.success('Asset return processed');

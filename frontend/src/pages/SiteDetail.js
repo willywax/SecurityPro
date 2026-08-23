@@ -22,6 +22,7 @@ import clientService from '@/services/clientService';
 import siteService from '@/services/siteService';
 import regionService from '@/services/regionService';
 import allocationService from '@/services/allocationService';
+import dailyLogService from '@/services/dailyLogService';
 import { formatApiError } from '@/utils/errors';
 import { useAuth } from '@/context/AuthContext';
 
@@ -80,6 +81,7 @@ const SiteDetail = () => {
   const regionPlaceholder = regionsQuery.isLoading ? 'Loading regions...' : regionsQuery.isError ? 'Failed to load regions' : regions.length === 0 ? 'No active regions available' : 'Select region';
   const siteQuery = useQuery({ queryKey: ['site', id], queryFn: () => siteService.getById(id), enabled: !isCreate });
   const guardsQuery = useQuery({ queryKey: ['site', id, 'guards'], queryFn: () => allocationService.getSiteGuards(id), enabled: !isCreate });
+  const dailyLogsQuery = useQuery({ queryKey: ['site', id, 'daily-logs'], queryFn: () => dailyLogService.getSiteLogs(id), enabled: !isCreate });
   const availableGuardsQuery = useQuery({
     queryKey: ['available-guards', guardSearch],
     queryFn: () => allocationService.getAvailableGuards({ search: guardSearch || undefined }),
@@ -448,6 +450,9 @@ const SiteDetail = () => {
               <Users className="w-4 h-4 mr-2" />Guards
               {allocatedCount > 0 && <span className="ml-1.5 text-xs bg-slate-100 text-slate-600 px-1.5 py-0.5 rounded-full">{allocatedCount}</span>}
             </TabsTrigger>
+            <TabsTrigger value="daily-logs" className="data-[state=active]:border-b-2 data-[state=active]:border-[#0F172A] data-[state=active]:bg-transparent rounded-none px-4 py-3">
+              <Clock className="w-4 h-4 mr-2" />Daily Logs
+            </TabsTrigger>
           </TabsList>
 
           <TabsContent value="info" className="mt-6">
@@ -542,6 +547,13 @@ const SiteDetail = () => {
                 </table>
               </div>
             )}
+          </TabsContent>
+          <TabsContent value="daily-logs" className="mt-6">
+            <div className="flex justify-between items-center mb-4"><h3 className="font-semibold">Daily Logs</h3><Link to={`/daily-logs/new?site_id=${id}`}><Button size="sm">Submit Log</Button></Link></div>
+            {dailyLogsQuery.isLoading ? <Loader2 className="animate-spin mx-auto my-10" /> : !dailyLogsQuery.data?.length ? <Card><CardContent className="py-10 text-center text-slate-500">No daily logs for this site.</CardContent></Card> : <div className="space-y-2">{dailyLogsQuery.data.map(log => {
+              const incomplete = log.log_status !== 'complete';
+              return <Card key={log.id} className={incomplete ? 'border-amber-300 bg-amber-50' : ''}><CardContent className="py-3 flex items-center justify-between"><Link to={`/daily-logs/${log.id}`} className="font-medium hover:underline">{formatDate(log.log_date)}</Link><span className={incomplete?'text-amber-700 text-sm':'text-emerald-700 text-sm'}>Morning {log.morning_submitted?'✓':'✗'} · Evening {log.evening_submitted?'✓':'✗'}</span>{incomplete?<Link to={`/daily-logs/new?site_id=${id}&date=${log.log_date}&shift=${log.morning_submitted?'evening':'morning'}`}><Button size="sm" variant="outline">Complete Log</Button></Link>:<Badge className="bg-emerald-100 text-emerald-700">Complete</Badge>}</CardContent></Card>;
+            })}</div>}
           </TabsContent>
         </Tabs>
       )}

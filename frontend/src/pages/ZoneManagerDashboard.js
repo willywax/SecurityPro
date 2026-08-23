@@ -248,7 +248,7 @@ const ZoneManagerDashboard = () => {
               <TableHeader>
                 <TableRow>
                   <TableHead>Site</TableHead>
-                  <TableHead className="text-center">Logs Today</TableHead>
+                  <TableHead className="text-center">Shifts</TableHead>
                   <TableHead>Last Submitted</TableHead>
                   <TableHead className="text-center">Guards Present</TableHead>
                   <TableHead>Status</TableHead>
@@ -257,7 +257,7 @@ const ZoneManagerDashboard = () => {
               </TableHeader>
               <TableBody>
                 {todays_logs.map((entry) => {
-                  const missing = entry.logs_submitted_today === 0;
+                  const missing = entry.log_status !== 'complete';
                   return (
                     <TableRow
                       key={String(entry.site_id)}
@@ -265,11 +265,9 @@ const ZoneManagerDashboard = () => {
                     >
                       <TableCell className="font-medium text-slate-900">{entry.site_name}</TableCell>
                       <TableCell className="text-center">
-                        {missing ? (
-                          <span className="text-amber-600 font-medium text-sm">No log yet</span>
-                        ) : (
-                          <span className="font-semibold">{entry.logs_submitted_today}</span>
-                        )}
+                        <span className={missing ? 'text-amber-700 font-medium text-sm' : 'text-emerald-700 font-medium text-sm'}>
+                          Morning {entry.morning_submitted ? '✓' : '✗'} · Evening {entry.evening_submitted ? '✓' : '✗'}
+                        </span>
                       </TableCell>
                       <TableCell className="text-slate-500 text-sm">
                         {formatTime(entry.last_log_time)}
@@ -290,9 +288,9 @@ const ZoneManagerDashboard = () => {
                       </TableCell>
                       <TableCell className="text-right">
                         {missing ? (
-                          <Link to="/daily-logs/new">
+                          <Link to={`/daily-logs/new?site_id=${entry.site_id}&shift=${entry.morning_submitted ? 'evening' : 'morning'}`}>
                             <Button size="sm" className="bg-amber-500 hover:bg-amber-600 text-white text-xs h-7 px-3">
-                              Submit Log
+                              {entry.logs_submitted_today ? 'Complete Log' : 'Submit Log'}
                             </Button>
                           </Link>
                         ) : (

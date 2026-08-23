@@ -78,6 +78,10 @@ class TodayLogEntry(BaseModel):
     overall_status: Optional[str] = None
     guards_present: Optional[int] = None
     guards_total: Optional[int] = None
+    morning_submitted: bool = False
+    evening_submitted: bool = False
+    log_status: str = "incomplete"
+    log_id: Optional[UUID] = None
 
 
 class AllocationGap(BaseModel):
@@ -391,8 +395,8 @@ async def get_zone_manager_dashboard(
     for log in all_todays_logs:
         logs_by_site.setdefault(log.site_id, []).append(log)
 
-    sites_with_logs_today = set(logs_by_site.keys())
-    unsubmitted_logs_today = len(site_ids) - len(sites_with_logs_today)
+    complete_site_ids = {log.site_id for log in all_todays_logs if log.log_status == "complete"}
+    unsubmitted_logs_today = len(site_ids) - len(complete_site_ids)
 
     todays_logs_list: list[TodayLogEntry] = []
     for site in sites:
@@ -403,7 +407,11 @@ async def get_zone_manager_dashboard(
             for log in site_logs:
                 all_att.extend(attendance_map.get(log.id, []))
             guards_total = len(all_att)
-            guards_present = sum(1 for a in all_att if a.status == "present")
+            guards_present = sum(
+                (1 if a.morning_status == "present" else 0) +
+                (1 if a.evening_status == "present" else 0)
+                for a in all_att
+            )
             todays_logs_list.append(TodayLogEntry(
                 site_id=site.id,
                 site_name=site.site_name,
@@ -412,6 +420,10 @@ async def get_zone_manager_dashboard(
                 overall_status=latest.overall_status,
                 guards_present=guards_present,
                 guards_total=guards_total,
+                morning_submitted=latest.morning_submitted,
+                evening_submitted=latest.evening_submitted,
+                log_status=latest.log_status,
+                log_id=latest.id,
             ))
         else:
             todays_logs_list.append(TodayLogEntry(
