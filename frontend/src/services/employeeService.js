@@ -129,6 +129,14 @@ const employeeService = {
     const response = await api.get(`/employees/${employeeId}/assets`);
     return unwrapSingleResponse(response) || [];
   },
+  getAssetsOverview: async (employeeId) => {
+    const response = await api.get(`/employees/${employeeId}/assets/overview`);
+    return unwrapSingleResponse(response);
+  },
+  issueAsset: async (employeeId, data) => {
+    const response = await api.post(`/employees/${employeeId}/assets/issue`, data);
+    return unwrapSingleResponse(response);
+  },
   bulkReturnAssets: async (employeeId, data) => {
     const response = await api.post(`/employees/${employeeId}/assets/bulk-return`, data);
     return response.data;

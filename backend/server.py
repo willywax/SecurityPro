@@ -32,6 +32,7 @@ from routers import regions
 from routers import asset_types
 from routers import store
 from routers import inventory
+from routers import guard_kit
 from routers import issuances
 from routers import write_offs
 from routers import users
@@ -177,6 +178,7 @@ api_router.include_router(regions.router)
 api_router.include_router(asset_types.router)
 api_router.include_router(store.router)
 api_router.include_router(inventory.router)
+api_router.include_router(guard_kit.router)
 api_router.include_router(issuances.router)
 api_router.include_router(write_offs.router)
 api_router.include_router(users.router)

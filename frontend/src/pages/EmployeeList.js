@@ -47,6 +47,16 @@ const statusLabels = {
   rehired: 'Rehired',
 };
 
+const kitScoreColor = (kitScore, kitComplete) => {
+  if (!kitScore) return 'bg-slate-100 text-slate-500 border-slate-200';
+  if (kitComplete) return 'bg-emerald-100 text-emerald-700 border-emerald-200';
+  const [issued, total] = kitScore.split('/').map(Number);
+  if (!total) return 'bg-slate-100 text-slate-500 border-slate-200';
+  return issued / total >= 0.75
+    ? 'bg-amber-100 text-amber-700 border-amber-200'
+    : 'bg-red-100 text-red-700 border-red-200';
+};
+
 const EmployeeAvatar = ({ employee, size = 'md' }) => {
   const sizeClasses = {
     sm: 'w-8 h-8 text-xs',
@@ -98,6 +108,7 @@ const EmployeeList = () => {
   const [availabilityFilter, setAvailabilityFilter] = useState(searchParams.get('availability') || 'all');
   const [regionFilter, setRegionFilter] = useState(searchParams.get('region') || 'all');
   const [zoneFilter, setZoneFilter] = useState(searchParams.get('zone') || 'all');
+  const [kitFilter, setKitFilter] = useState(searchParams.get('kit') || 'all');
   const [page, setPage] = useState(Number(searchParams.get('page') || 1));
 
   const zonesQuery = useQuery({ queryKey: ['zones', 'filter'], queryFn: () => zoneService.getAll() });
@@ -121,12 +132,13 @@ const EmployeeList = () => {
     if (availabilityFilter !== 'all') params.set('availability', availabilityFilter);
     if (zoneFilter !== 'all') params.set('zone', zoneFilter);
     if (regionFilter !== 'all') params.set('region', regionFilter);
+    if (kitFilter !== 'all') params.set('kit', kitFilter);
     if (page > 1) params.set('page', String(page));
     setSearchParams(params);
-  }, [availabilityFilter, page, regionFilter, search, setSearchParams, statusFilter, zoneFilter]);
+  }, [availabilityFilter, kitFilter, page, regionFilter, search, setSearchParams, statusFilter, zoneFilter]);
 
   const { data, isLoading, isError, error } = useQuery({
-    queryKey: ['employees', { page, pageSize, search: debouncedSearch, statusFilter, availabilityFilter, regionFilter, zoneFilter }],
+    queryKey: ['employees', { page, pageSize, search: debouncedSearch, statusFilter, availabilityFilter, regionFilter, zoneFilter, kitFilter }],
     queryFn: () =>
       employeeService.getAll({
         page,
@@ -136,6 +148,7 @@ const EmployeeList = () => {
         availability_status: availabilityFilter !== 'all' ? availabilityFilter : undefined,
         region_id: regionFilter !== 'all' ? regionFilter : undefined,
         zone_id: regionFilter === 'all' && zoneFilter !== 'all' ? zoneFilter : undefined,
+        kit_status: kitFilter !== 'all' ? kitFilter : undefined,
       }),
   });
 
@@ -242,6 +255,17 @@ const EmployeeList = () => {
             {regions.map((r) => <SelectItem key={r.id} value={r.id}>{r.region_name}</SelectItem>)}
           </SelectContent>
         </Select>
+        <Select value={kitFilter} onValueChange={(value) => { setKitFilter(value); setPage(1); }}>
+          <SelectTrigger className="w-full sm:w-[160px]">
+            <SelectValue placeholder="Kit Status" />
+          </SelectTrigger>
+          <SelectContent>
+            <SelectItem value="all">All Kit Status</SelectItem>
+            <SelectItem value="complete">Complete</SelectItem>
+            <SelectItem value="incomplete">Incomplete</SelectItem>
+            <SelectItem value="missing_required">Missing Required</SelectItem>
+          </SelectContent>
+        </Select>
       </div>
 
       {isLoading ? (
@@ -260,11 +284,11 @@ const EmployeeList = () => {
             <User className="w-12 h-12 text-slate-300 mx-auto mb-4" />
             <h3 className="text-lg font-medium text-slate-900 mb-1">No employees found</h3>
             <p className="text-slate-500 text-sm mb-4">
-              {search || statusFilter !== 'all' || availabilityFilter !== 'all' || zoneFilter !== 'all' || regionFilter !== 'all'
+              {search || statusFilter !== 'all' || availabilityFilter !== 'all' || zoneFilter !== 'all' || regionFilter !== 'all' || kitFilter !== 'all'
                 ? 'Try adjusting your search or filters'
                 : 'Get started by adding your first employee'}
             </p>
-            {!search && statusFilter === 'all' && availabilityFilter === 'all' && zoneFilter === 'all' && regionFilter === 'all' && (
+            {!search && statusFilter === 'all' && availabilityFilter === 'all' && zoneFilter === 'all' && regionFilter === 'all' && kitFilter === 'all' && (
               <Link to="/employees/new">
                 <Button className="bg-[#0F172A] hover:bg-slate-800">
                   <Plus className="w-4 h-4 mr-2" />
@@ -287,6 +311,7 @@ const EmployeeList = () => {
                   <TableHead className="font-semibold">Current Site</TableHead>
                   <TableHead className="font-semibold">Availability</TableHead>
                   <TableHead className="font-semibold">Status</TableHead>
+                  <TableHead className="font-semibold">Kit</TableHead>
                 </TableRow>
               </TableHeader>
               <TableBody>
@@ -334,6 +359,11 @@ const EmployeeList = () => {
                         {statusLabels[employee.employment_status] || employee.employment_status}
                       </Badge>
                     </TableCell>
+                    <TableCell>
+                      <Badge variant="outline" className={kitScoreColor(employee.kit_score, employee.kit_complete)}>
+                        {employee.kit_score || '—'}
+                      </Badge>
+                    </TableCell>
                   </TableRow>
                 ))}
               </TableBody>
@@ -373,6 +403,9 @@ const EmployeeList = () => {
                               </span>
                             )}
                           </div>
+                          <Badge variant="outline" className={kitScoreColor(employee.kit_score, employee.kit_complete)}>
+                            Kit: {employee.kit_score || '—'}
+                          </Badge>
                         </div>
                       </div>
                     </div>

@@ -9,18 +9,15 @@ import { Badge } from '../components/ui/badge';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '../components/ui/table';
 import {
   ArrowLeft, Loader2, Package, PackageCheck, TrendingDown, ArrowUpDown,
-  Plus, Minus, AlertTriangle, RotateCcw, Pencil, X, Save, Search,
+  Plus, Minus, AlertTriangle, RotateCcw, Pencil, X, Save,
 } from 'lucide-react';
 import inventoryService from '@/services/inventoryService';
 import issuanceService from '@/services/issuanceService';
 import siteService from '@/services/siteService';
-import zoneService from '@/services/zoneService';
-import regionService from '@/services/regionService';
 import { useAuth } from '../context/AuthContext';
 import { toast } from 'sonner';
 
 const TABS = ['transactions', 'active', 'returned', 'writeoffs'];
-const ALL_FILTER_VALUE = 'all';
 
 const Modal = ({ title, children, onClose, wide = false }) => (
   <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40">
@@ -47,16 +44,6 @@ const InventoryDetail = () => {
   const [form, setForm] = useState({});
   const [errors, setErrors] = useState({});
 
-  const [issueSearch, setIssueSearch] = useState('');
-  const [issueDebouncedSearch, setIssueDebouncedSearch] = useState('');
-  const [issueZoneId, setIssueZoneId] = useState(ALL_FILTER_VALUE);
-  const [issueRegionId, setIssueRegionId] = useState(ALL_FILTER_VALUE);
-
-  useEffect(() => {
-    const t = setTimeout(() => setIssueDebouncedSearch(issueSearch), 300);
-    return () => clearTimeout(t);
-  }, [issueSearch]);
-
   const { data: item, isLoading } = useQuery({
     queryKey: ['inventory', id],
     queryFn: () => inventoryService.get(id),
@@ -74,43 +61,13 @@ const InventoryDetail = () => {
     enabled: !!id,
   });
 
-  const zonesQuery = useQuery({
-    queryKey: ['zones', 'issuance-options'],
-    queryFn: () => zoneService.getAll({ status_filter: 'active' }),
-    enabled: modal === 'issue' && form.issued_to_type === 'employee' && !isZoneManager,
-  });
-
-  const regionsQuery = useQuery({
-    queryKey: ['regions', 'issuance-options', issueZoneId],
-    queryFn: () => regionService.getAll({
-      zone_id: issueZoneId !== ALL_FILTER_VALUE ? issueZoneId : undefined,
-      status_filter: 'active',
-    }),
-    enabled: modal === 'issue' && form.issued_to_type === 'employee' && !isZoneManager,
-  });
-
-  const forIssuanceQuery = useQuery({
-    queryKey: ['employees-for-issuance', issueDebouncedSearch, issueZoneId, issueRegionId],
-    queryFn: () => issuanceService.getEmployeesForIssuance({
-      search: issueDebouncedSearch || undefined,
-      zone_id: issueZoneId !== ALL_FILTER_VALUE ? issueZoneId : undefined,
-      region_id: issueRegionId !== ALL_FILTER_VALUE ? issueRegionId : undefined,
-      page_size: 100,
-    }),
-    enabled: modal === 'issue' && form.issued_to_type === 'employee',
-    staleTime: 30_000,
-  });
-
   const sitesQuery = useQuery({
     queryKey: ['sites', 'issuance-options'],
     queryFn: () => siteService.getAll({ page: 1, page_size: 100, status_filter: 'active' }),
-    enabled: modal === 'issue' && form.issued_to_type === 'site' && !isZoneManager,
+    enabled: modal === 'issue' && !isZoneManager,
   });
 
   const sites = sitesQuery.data?.data || [];
-  const zones = Array.isArray(zonesQuery.data) ? zonesQuery.data : (zonesQuery.data?.data || []);
-  const regions = Array.isArray(regionsQuery.data) ? regionsQuery.data : (regionsQuery.data?.data || []);
-  const issuanceEmployees = forIssuanceQuery.data?.employees || [];
 
   const invalidate = () => {
     queryClient.invalidateQueries({ queryKey: ['inventory', id] });
@@ -153,11 +110,7 @@ const InventoryDetail = () => {
     setErrors({});
     if (type === 'receive') setForm({ quantity: '', unit_cost: '', transaction_date: new Date().toISOString().split('T')[0], supplier: '', notes: '' });
     if (type === 'issue') {
-      setForm({ issued_to_type: 'employee', issued_to_id: '', quantity: '1', issue_date: new Date().toISOString().split('T')[0], issue_condition: 'good', notes: '' });
-      setIssueSearch('');
-      setIssueDebouncedSearch('');
-      setIssueZoneId(ALL_FILTER_VALUE);
-      setIssueRegionId(ALL_FILTER_VALUE);
+      setForm({ issued_to_type: 'site', issued_to_id: '', quantity: '1', issue_date: new Date().toISOString().split('T')[0], issue_condition: 'good', notes: '' });
     }
     if (type === 'writeoff') setForm({ quantity: '', reason: 'damaged', reason_details: '', write_off_date: new Date().toISOString().split('T')[0] });
     if (type === 'adjust') setForm({ quantity: '', direction: 'in', reason: '', notes: '' });
@@ -183,7 +136,7 @@ const InventoryDetail = () => {
 
   const submitIssue = () => {
     const e = {};
-    if (!form.issued_to_id?.trim()) e.issued_to_id = `Select a ${form.issued_to_type}`;
+    if (!form.issued_to_id?.trim()) e.issued_to_id = 'Select a site';
     if (!form.quantity || Number(form.quantity) <= 0) e.quantity = 'Must be > 0';
     if (!form.issue_date) e.issue_date = 'Required';
     if (Object.keys(e).length) { setErrors(e); return; }
@@ -262,11 +215,15 @@ const InventoryDetail = () => {
         <div className="flex gap-2 flex-wrap justify-end">
           {!isZoneManager && <Button variant="outline" size="sm" onClick={() => openModal('edit')}><Pencil className="w-4 h-4 mr-1" /> Edit</Button>}
           {!isZoneManager && <Button size="sm" onClick={() => openModal('receive')} className="bg-emerald-600 hover:bg-emerald-700"><Plus className="w-4 h-4 mr-1" /> Receive</Button>}
-          <Button size="sm" onClick={() => openModal('issue')} className="bg-blue-600 hover:bg-blue-700" disabled={available <= 0}><PackageCheck className="w-4 h-4 mr-1" /> Issue</Button>
+          {!isZoneManager && <Button size="sm" onClick={() => openModal('issue')} className="bg-blue-600 hover:bg-blue-700" disabled={available <= 0}><PackageCheck className="w-4 h-4 mr-1" /> Issue to Site</Button>}
           {!isZoneManager && <Button size="sm" onClick={() => openModal('writeoff')} variant="destructive" disabled={available <= 0}><TrendingDown className="w-4 h-4 mr-1" /> Write Off</Button>}
           {!isZoneManager && <Button size="sm" onClick={() => openModal('adjust')} variant="outline"><ArrowUpDown className="w-4 h-4 mr-1" /> Adjust</Button>}
         </div>
       </div>
+
+      <p className="text-xs text-slate-500 -mt-2">
+        To issue this item to a guard, open the guard's profile and use the Assets tab.
+      </p>
 
       {/* Summary */}
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
@@ -468,137 +425,37 @@ const InventoryDetail = () => {
       )}
 
       {modal === 'issue' && (
-        <Modal title="Issue Asset" onClose={() => setModal(null)} wide>
+        <Modal title="Issue Asset to Site" onClose={() => setModal(null)} wide>
           <div className="space-y-3">
             <div>
-              <label className="text-sm font-medium text-slate-700 block mb-1">Issue To *</label>
-              <Select value={form.issued_to_type} onValueChange={v => setForm(f => ({ ...f, issued_to_type: v, issued_to_id: '' }))}>
-                <SelectTrigger><SelectValue /></SelectTrigger>
+              <label className="text-sm font-medium text-slate-700 block mb-1">Site *</label>
+              <Select
+                value={form.issued_to_id}
+                onValueChange={v => set('issued_to_id', v)}
+                disabled={sitesQuery.isLoading || sitesQuery.isError || sites.length === 0}
+              >
+                <SelectTrigger className={errors.issued_to_id ? 'border-red-500' : ''}>
+                  <SelectValue
+                    placeholder={
+                      sitesQuery.isLoading
+                        ? 'Loading sites...'
+                        : sitesQuery.isError
+                          ? 'Failed to load sites'
+                          : sites.length === 0
+                            ? 'No active sites available'
+                            : 'Select site'
+                    }
+                  />
+                </SelectTrigger>
                 <SelectContent>
-                  <SelectItem value="employee">Employee</SelectItem>
-                  {!isZoneManager && <SelectItem value="site">Site</SelectItem>}
+                  {sites.map((option) => (
+                    <SelectItem key={option.id} value={option.id}>
+                      {`${option.site_name}${option.client_name ? ` (${option.client_name})` : ''}`}
+                    </SelectItem>
+                  ))}
                 </SelectContent>
               </Select>
-            </div>
-            <div>
-              <label className="text-sm font-medium text-slate-700 block mb-1">
-                {form.issued_to_type === 'employee' ? 'Employee' : 'Site'} *
-              </label>
-              {form.issued_to_type === 'employee' ? (
-                <div className="space-y-2">
-                  {isZoneManager && (
-                    <p className="text-xs text-amber-700 bg-amber-50 border border-amber-200 rounded px-3 py-1.5">
-                      Showing guards in your zones only
-                    </p>
-                  )}
-                  <div className="relative">
-                    <Search className="absolute left-2.5 top-1/2 -translate-y-1/2 w-3.5 h-3.5 text-slate-400 pointer-events-none" />
-                    <Input
-                      placeholder="Search by name, guard no, phone..."
-                      className="pl-8 h-8 text-sm"
-                      value={issueSearch}
-                      onChange={e => setIssueSearch(e.target.value)}
-                    />
-                  </div>
-                  {!isZoneManager && (
-                    <div className="flex gap-2">
-                      <Select value={issueZoneId} onValueChange={v => { setIssueZoneId(v); setIssueRegionId(ALL_FILTER_VALUE); }}>
-                        <SelectTrigger className="flex-1 h-8 text-xs"><SelectValue placeholder="All zones" /></SelectTrigger>
-                        <SelectContent>
-                          <SelectItem value={ALL_FILTER_VALUE}>All zones</SelectItem>
-                          {zones.map(z => (
-                            <SelectItem key={z.id} value={z.id}>{z.zone_name}</SelectItem>
-                          ))}
-                        </SelectContent>
-                      </Select>
-                      <Select value={issueRegionId} onValueChange={setIssueRegionId}>
-                        <SelectTrigger className="flex-1 h-8 text-xs"><SelectValue placeholder="All regions" /></SelectTrigger>
-                        <SelectContent>
-                          <SelectItem value={ALL_FILTER_VALUE}>All regions</SelectItem>
-                          {regions.map(r => (
-                            <SelectItem key={r.id} value={r.id}>{r.region_name}</SelectItem>
-                          ))}
-                        </SelectContent>
-                      </Select>
-                    </div>
-                  )}
-                  <div className={`border rounded-lg overflow-hidden ${errors.issued_to_id ? 'border-red-400' : 'border-slate-200'}`}>
-                    <div className="max-h-52 overflow-y-auto divide-y divide-slate-50">
-                      {forIssuanceQuery.isLoading ? (
-                        <div className="flex items-center justify-center py-8">
-                          <Loader2 className="w-4 h-4 animate-spin text-slate-400" />
-                        </div>
-                      ) : issuanceEmployees.length === 0 ? (
-                        <p className="text-sm text-slate-400 text-center py-8">No employees found</p>
-                      ) : issuanceEmployees.map(emp => {
-                        const isSelected = form.issued_to_id === emp.id;
-                        const initials = `${emp.first_name?.[0] || ''}${emp.last_name?.[0] || ''}`.toUpperCase();
-                        return (
-                          <button
-                            key={emp.id}
-                            type="button"
-                            onClick={() => set('issued_to_id', emp.id)}
-                            className={`w-full flex items-center gap-3 px-3 py-2.5 text-left hover:bg-slate-50 transition-colors ${
-                              isSelected ? 'bg-blue-50 border-l-2 border-blue-500' : ''
-                            }`}
-                          >
-                            <div className="w-8 h-8 rounded-full bg-slate-200 flex items-center justify-center text-xs font-semibold text-slate-600 shrink-0 overflow-hidden">
-                              {emp.photo_url
-                                ? <img src={emp.photo_url} alt="" className="w-full h-full object-cover" />
-                                : initials}
-                            </div>
-                            <div className="flex-1 min-w-0">
-                              <p className="text-sm font-medium text-slate-900 truncate">
-                                {emp.guard_no && <span className="text-slate-400 mr-1 text-xs">{emp.guard_no}</span>}
-                                {emp.first_name} {emp.last_name}
-                              </p>
-                              <p className="text-xs text-slate-500 truncate">
-                                {[emp.region_name, emp.zone_name, emp.current_site_name].filter(Boolean).join(' · ')}
-                              </p>
-                            </div>
-                            <Badge className={`text-[10px] shrink-0 capitalize ${
-                              emp.availability_status === 'available'
-                                ? 'bg-emerald-100 text-emerald-700'
-                                : 'bg-amber-100 text-amber-700'
-                            }`}>
-                              {emp.availability_status || 'available'}
-                            </Badge>
-                          </button>
-                        );
-                      })}
-                    </div>
-                  </div>
-                  {errors.issued_to_id && <p className="text-xs text-red-600">{errors.issued_to_id}</p>}
-                </div>
-              ) : (
-                <Select
-                  value={form.issued_to_id}
-                  onValueChange={v => set('issued_to_id', v)}
-                  disabled={sitesQuery.isLoading || sitesQuery.isError || sites.length === 0}
-                >
-                  <SelectTrigger className={errors.issued_to_id ? 'border-red-500' : ''}>
-                    <SelectValue
-                      placeholder={
-                        sitesQuery.isLoading
-                          ? 'Loading sites...'
-                          : sitesQuery.isError
-                            ? 'Failed to load sites'
-                            : sites.length === 0
-                              ? 'No active sites available'
-                              : 'Select site'
-                      }
-                    />
-                  </SelectTrigger>
-                  <SelectContent>
-                    {sites.map((option) => (
-                      <SelectItem key={option.id} value={option.id}>
-                        {`${option.site_name}${option.client_name ? ` (${option.client_name})` : ''}`}
-                      </SelectItem>
-                    ))}
-                  </SelectContent>
-                </Select>
-              )}
-              {form.issued_to_type === 'site' && errors.issued_to_id && <p className="text-xs text-red-600 mt-1">{errors.issued_to_id}</p>}
+              {errors.issued_to_id && <p className="text-xs text-red-600 mt-1">{errors.issued_to_id}</p>}
             </div>
             <div className="grid grid-cols-2 gap-3">
               <div>

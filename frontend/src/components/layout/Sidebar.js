@@ -24,6 +24,7 @@ import {
   ArrowRightLeft,
   ClipboardList,
   BarChart3,
+  ShieldCheck,
 } from 'lucide-react';
 import { USER_MANAGEMENT_ROLES } from '@/constants/userRoles';
 
@@ -33,6 +34,7 @@ const assetsSubNav = [
   { name: 'Issuances', href: '/issuances', icon: PackageCheck },
   { name: 'Write-off Register', href: '/write-offs', icon: TrendingDown },
   { name: 'Asset Types', href: '/asset-types', icon: Tag },
+  { name: 'Guard Kit', href: '/inventory/guard-kit', icon: ShieldCheck },
 ];
 
 const zoneManagerAssetsSubNav = assetsSubNav.filter(

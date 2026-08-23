@@ -21,9 +21,10 @@ from models.employee import (
     EmployeeContract, EmployeeDocument, EmploymentHistory, EmploymentPeriod
 )
 from models.enums import Gender, MaritalStatus, EmploymentStatus, IDType, ContractStatus, Relationship, DepartureReason, AvailabilityStatus
-from models.inventory import InventoryIssuance, InventoryItem, AssetType, InventoryTransaction, WrittenOffRegister
+from models.inventory import InventoryIssuance, InventoryItem, AssetType, InventoryTransaction, WrittenOffRegister, GuardKitItem
 from models.allocation import EmployeeSiteAllocation
 from utils.auth import get_token_data
+from routers.guard_kit import build_kit_summary, GUARD_KIT_MANAGE_ROLES
 
 router = APIRouter(prefix="/employees", tags=["Employees"])
 
@@ -148,6 +149,8 @@ class EmployeeResponse(BaseModel):
     current_site_id: Optional[UUID] = None
     current_site_name: Optional[str] = None
     availability_status: AvailabilityStatus = AvailabilityStatus.AVAILABLE
+    kit_score: Optional[str] = None
+    kit_complete: Optional[bool] = None
     created_at: datetime
     updated_at: Optional[datetime] = None
     created_by: Optional[UUID] = None
@@ -413,9 +416,54 @@ class AssetIssuanceResponse(BaseModel):
     return_status: str
     is_overdue: bool
     unit_cost: Optional[float] = None
+    is_kit_item: bool = False
+    is_required_kit: bool = False
 
     class Config:
         from_attributes = True
+
+
+class MissingKitItem(BaseModel):
+    item_id: UUID
+    item_name: str
+
+
+class KitSummaryResponse(BaseModel):
+    total_kit_items: int
+    required_items: int
+    issued_kit_items: int
+    issued_required: int
+    kit_score: str
+    required_score: str
+    kit_complete: bool
+    missing_required: List[MissingKitItem]
+    missing_optional: List[MissingKitItem]
+
+
+class AvailableInventoryItemResponse(BaseModel):
+    item_id: UUID
+    item_name: str
+    asset_type_name: Optional[str] = None
+    available_count: int
+    unit_cost: Optional[float] = None
+    is_kit_item: bool = False
+    is_required_kit: bool = False
+    already_issued_to_employee: bool = False
+
+
+class AssetsOverviewResponse(BaseModel):
+    active_issuances: List[AssetIssuanceResponse]
+    kit_summary: KitSummaryResponse
+    available_inventory: List[AvailableInventoryItemResponse]
+
+
+class IssueAssetToEmployeeRequest(BaseModel):
+    item_id: UUID
+    quantity: int
+    issue_condition: str = "good"
+    issue_date: date = Field(default_factory=date.today)
+    expected_return_date: Optional[date] = None
+    notes: Optional[str] = None
 
 
 class ReturnItem(BaseModel):
@@ -498,7 +546,7 @@ async def build_employee_response(employee: Employee, db: AsyncSession) -> dict:
     return responses[0]
 
 
-async def build_employee_responses(employees: list[Employee], db: AsyncSession) -> list[dict]:
+async def build_employee_responses(employees: list[Employee], db: AsyncSession, kit_by_employee_id: dict = None) -> list[dict]:
     """Enrich employees with region, zone, and current site labels using batched lookups."""
     from models.zone import Region, Zone
     from models.site import Site
@@ -525,11 +573,14 @@ async def build_employee_responses(employees: list[Employee], db: AsyncSession) 
 
     responses = []
     for employee in employees:
-        responses.append(build_employee_response_from_maps(employee, regions_by_id, zones_by_id, sites_by_id))
+        responses.append(build_employee_response_from_maps(
+            employee, regions_by_id, zones_by_id, sites_by_id,
+            kit=(kit_by_employee_id or {}).get(employee.id),
+        ))
     return responses
 
 
-def build_employee_response_from_maps(employee: Employee, regions_by_id: dict, zones_by_id: dict, sites_by_id: dict = None) -> dict:
+def build_employee_response_from_maps(employee: Employee, regions_by_id: dict, zones_by_id: dict, sites_by_id: dict = None, kit: dict = None) -> dict:
     """Build an employee response from already-loaded region, zone, and site maps."""
     emp_dict = {c.key: getattr(employee, c.key) for c in employee.__table__.columns}
     emp_dict["region_name"] = None
@@ -537,6 +588,8 @@ def build_employee_response_from_maps(employee: Employee, regions_by_id: dict, z
     emp_dict["current_site_name"] = None
     emp_dict["photo_url"] = None
     emp_dict["profile_photo"] = normalize_local_upload_url(employee.profile_photo)
+    emp_dict["kit_score"] = kit["kit_score"] if kit else None
+    emp_dict["kit_complete"] = kit["kit_complete"] if kit else None
 
     if employee.photo_path:
         try:
@@ -611,6 +664,70 @@ async def build_employee_issued_asset_response(issuance: InventoryIssuance, db: 
     }
 
 
+async def build_employee_asset_issuances(db: AsyncSession, org_id: UUID, employee_id: UUID) -> List[AssetIssuanceResponse]:
+    """All asset issuances (any status) for an employee, enriched with item/kit details."""
+    result = await db.execute(
+        select(InventoryIssuance)
+        .where(
+            InventoryIssuance.org_id == org_id,
+            InventoryIssuance.issued_to_type == "employee",
+            InventoryIssuance.issued_to_id == employee_id,
+        )
+        .order_by(InventoryIssuance.issue_date.desc(), InventoryIssuance.created_at.desc())
+    )
+    issuances = result.scalars().all()
+
+    item_ids = {i.item_id for i in issuances}
+    items_by_id: dict = {}
+    asset_types_by_id: dict = {}
+    kit_items_by_item_id: dict = {}
+    if item_ids:
+        items_result = await db.execute(select(InventoryItem).where(InventoryItem.id.in_(item_ids)))
+        items = items_result.scalars().all()
+        items_by_id = {i.id: i for i in items}
+        at_ids = {i.asset_type_id for i in items}
+        if at_ids:
+            at_result = await db.execute(select(AssetType).where(AssetType.id.in_(at_ids)))
+            asset_types_by_id = {at.id: at for at in at_result.scalars().all()}
+
+        kit_result = await db.execute(
+            select(GuardKitItem).where(GuardKitItem.org_id == org_id, GuardKitItem.item_id.in_(item_ids))
+        )
+        kit_items_by_item_id = {k.item_id: k for k in kit_result.scalars().all()}
+
+    today = date.today()
+    responses = []
+    for issuance in issuances:
+        item = items_by_id.get(issuance.item_id)
+        asset_type = asset_types_by_id.get(item.asset_type_id) if item else None
+        kit_item = kit_items_by_item_id.get(issuance.item_id)
+        qty_outstanding = max(0, issuance.quantity_issued - issuance.quantity_returned)
+        return_status = getattr(issuance, "return_status", None) or "pending"
+        is_overdue = bool(
+            issuance.expected_return_date
+            and return_status in ("pending", "partially_returned")
+            and issuance.expected_return_date < today
+        )
+        responses.append(AssetIssuanceResponse(
+            issuance_id=issuance.id,
+            item_id=issuance.item_id,
+            item_name=item.item_name if item else None,
+            asset_type_name=asset_type.type_name if asset_type else None,
+            quantity_issued=issuance.quantity_issued,
+            quantity_returned=issuance.quantity_returned,
+            quantity_outstanding=qty_outstanding,
+            issue_date=issuance.issue_date,
+            expected_return_date=issuance.expected_return_date,
+            issue_condition=issuance.issue_condition,
+            return_status=return_status,
+            is_overdue=is_overdue,
+            unit_cost=item.unit_cost if item else None,
+            is_kit_item=kit_item is not None,
+            is_required_kit=bool(kit_item and kit_item.is_required),
+        ))
+    return responses
+
+
 # ============ EMPLOYEE CRUD ENDPOINTS ============
 
 @router.post("", response_model=EmployeeResponse, status_code=status.HTTP_201_CREATED)
@@ -676,12 +793,16 @@ async def get_employees(
     availability_status: Optional[AvailabilityStatus] = None,
     region_id: Optional[UUID] = None,
     zone_id: Optional[UUID] = None,
+    kit_status: Optional[str] = None,
     db: AsyncSession = Depends(get_db),
     token_data: dict = Depends(get_token_data)
 ):
     """Get all employees with pagination and filters"""
     from models.zone import Region
     from middleware.zone_scope import get_zone_ids_for_user
+
+    if kit_status and kit_status not in ("complete", "incomplete", "missing_required"):
+        raise HTTPException(status_code=400, detail="kit_status must be one of complete, incomplete, missing_required")
 
     org_id = UUID(token_data.get("org_id"))
     user_id = UUID(token_data.get("sub"))
@@ -730,6 +851,45 @@ async def get_employees(
         region_ids = select(Region.id).where(Region.zone_id == zone_id, Region.org_id == org_id)
         query = query.where(Employee.region_id.in_(region_ids))
 
+    # Guard kit completeness filter (only meaningful once the org has defined a kit)
+    kit_items = (await db.execute(select(GuardKitItem).where(GuardKitItem.org_id == org_id))).scalars().all()
+    total_kit_items = len(kit_items)
+    kit_item_ids = [k.item_id for k in kit_items]
+    required_kit_item_ids = [k.item_id for k in kit_items if k.is_required]
+    required_items_count = len(required_kit_item_ids)
+
+    if kit_status and total_kit_items > 0:
+        issued_kit_count_subq = (
+            select(func.count(func.distinct(InventoryIssuance.item_id)))
+            .where(
+                InventoryIssuance.org_id == org_id,
+                InventoryIssuance.issued_to_type == "employee",
+                InventoryIssuance.issued_to_id == Employee.id,
+                InventoryIssuance.quantity_returned < InventoryIssuance.quantity_issued,
+                InventoryIssuance.item_id.in_(kit_item_ids),
+            )
+            .correlate(Employee)
+            .scalar_subquery()
+        )
+        if kit_status == "complete":
+            query = query.where(issued_kit_count_subq == total_kit_items)
+        elif kit_status == "incomplete":
+            query = query.where(issued_kit_count_subq < total_kit_items)
+        elif kit_status == "missing_required":
+            issued_required_count_subq = (
+                select(func.count(func.distinct(InventoryIssuance.item_id)))
+                .where(
+                    InventoryIssuance.org_id == org_id,
+                    InventoryIssuance.issued_to_type == "employee",
+                    InventoryIssuance.issued_to_id == Employee.id,
+                    InventoryIssuance.quantity_returned < InventoryIssuance.quantity_issued,
+                    InventoryIssuance.item_id.in_(required_kit_item_ids),
+                )
+                .correlate(Employee)
+                .scalar_subquery()
+            )
+            query = query.where(issued_required_count_subq < required_items_count)
+
     # Count total
     count_query = select(func.count()).select_from(query.subquery())
     total_result = await db.execute(count_query)
@@ -742,8 +902,34 @@ async def get_employees(
     result = await db.execute(query)
     employees = result.scalars().all()
 
+    # Batch-compute kit scores for this page only (avoids N+1; skipped entirely if no kit is defined)
+    kit_by_employee_id: dict = {}
+    if total_kit_items > 0 and employees:
+        employee_ids = [e.id for e in employees]
+        issuance_rows = (
+            await db.execute(
+                select(InventoryIssuance.issued_to_id, InventoryIssuance.item_id).where(
+                    InventoryIssuance.org_id == org_id,
+                    InventoryIssuance.issued_to_type == "employee",
+                    InventoryIssuance.issued_to_id.in_(employee_ids),
+                    InventoryIssuance.quantity_returned < InventoryIssuance.quantity_issued,
+                    InventoryIssuance.item_id.in_(kit_item_ids),
+                )
+            )
+        ).all()
+        issued_by_employee: dict = {}
+        for issued_to_id, item_id in issuance_rows:
+            issued_by_employee.setdefault(issued_to_id, set()).add(item_id)
+        for employee in employees:
+            issued_ids = issued_by_employee.get(employee.id, set())
+            issued_count = len(issued_ids)
+            kit_by_employee_id[employee.id] = {
+                "kit_score": f"{issued_count}/{total_kit_items}",
+                "kit_complete": issued_count == total_kit_items,
+            }
+
     # Enrich with region/zone names without N+1 lookups.
-    enriched = await build_employee_responses(employees, db)
+    enriched = await build_employee_responses(employees, db, kit_by_employee_id)
 
     return EmployeeListResponse(
         employees=enriched,
@@ -925,57 +1111,159 @@ async def get_employee_assets(
     if not employee_result.scalar_one_or_none():
         raise HTTPException(status_code=404, detail="Employee not found")
 
-    result = await db.execute(
-        select(InventoryIssuance)
-        .where(
-            InventoryIssuance.org_id == org_id,
-            InventoryIssuance.issued_to_type == "employee",
-            InventoryIssuance.issued_to_id == employee_id,
-        )
-        .order_by(InventoryIssuance.issue_date.desc(), InventoryIssuance.created_at.desc())
+    return await build_employee_asset_issuances(db, org_id, employee_id)
+
+
+@router.get("/{employee_id}/assets/overview", response_model=AssetsOverviewResponse)
+async def get_employee_assets_overview(
+    employee_id: UUID,
+    db: AsyncSession = Depends(get_db),
+    token_data: dict = Depends(get_token_data),
+):
+    """Composite view for the employee-centric asset page: current issuances, kit
+    completeness, and the store's available inventory ready to issue."""
+    org_id = UUID(token_data.get("org_id"))
+
+    employee = (
+        await db.execute(select(Employee).where(Employee.id == employee_id, Employee.org_id == org_id))
+    ).scalar_one_or_none()
+    if not employee:
+        raise HTTPException(status_code=404, detail="Employee not found")
+
+    all_issuances = await build_employee_asset_issuances(db, org_id, employee_id)
+    # quantity_outstanding is the reliable "still issued" signal — return_status is only
+    # kept in sync by the bulk-return/offboard flows, not the generic /issuances return endpoint.
+    active_issuances = [i for i in all_issuances if i.quantity_outstanding > 0]
+    issued_item_ids = {i.item_id for i in active_issuances}
+
+    kit_items = (
+        await db.execute(select(GuardKitItem).where(GuardKitItem.org_id == org_id))
+    ).scalars().all()
+    kit_summary = build_kit_summary(kit_items, issued_item_ids)
+    kit_by_item_id = {k.item_id: k for k in kit_items}
+
+    items_result = await db.execute(
+        select(InventoryItem).where(InventoryItem.org_id == org_id, InventoryItem.status == "active")
     )
-    issuances = result.scalars().all()
+    items = items_result.scalars().all()
+    type_ids = {i.asset_type_id for i in items}
+    type_map = {}
+    if type_ids:
+        tr = await db.execute(select(AssetType).where(AssetType.id.in_(type_ids)))
+        type_map = {t.id: t.type_name for t in tr.scalars().all()}
 
-    item_ids = {i.item_id for i in issuances}
-    items_by_id: dict = {}
-    asset_types_by_id: dict = {}
-    if item_ids:
-        items_result = await db.execute(select(InventoryItem).where(InventoryItem.id.in_(item_ids)))
-        items = items_result.scalars().all()
-        items_by_id = {i.id: i for i in items}
-        at_ids = {i.asset_type_id for i in items}
-        if at_ids:
-            at_result = await db.execute(select(AssetType).where(AssetType.id.in_(at_ids)))
-            asset_types_by_id = {at.id: at for at in at_result.scalars().all()}
-
-    today = date.today()
-    responses = []
-    for issuance in issuances:
-        item = items_by_id.get(issuance.item_id)
-        asset_type = asset_types_by_id.get(item.asset_type_id) if item else None
-        qty_outstanding = max(0, issuance.quantity_issued - issuance.quantity_returned)
-        return_status = getattr(issuance, "return_status", None) or "pending"
-        is_overdue = bool(
-            issuance.expected_return_date
-            and return_status in ("pending", "partially_returned")
-            and issuance.expected_return_date < today
-        )
-        responses.append(AssetIssuanceResponse(
-            issuance_id=issuance.id,
-            item_id=issuance.item_id,
-            item_name=item.item_name if item else None,
-            asset_type_name=asset_type.type_name if asset_type else None,
-            quantity_issued=issuance.quantity_issued,
-            quantity_returned=issuance.quantity_returned,
-            quantity_outstanding=qty_outstanding,
-            issue_date=issuance.issue_date,
-            expected_return_date=issuance.expected_return_date,
-            issue_condition=issuance.issue_condition,
-            return_status=return_status,
-            is_overdue=is_overdue,
-            unit_cost=item.unit_cost if item else None,
+    available_inventory = []
+    for item in items:
+        kit_item = kit_by_item_id.get(item.id)
+        available_inventory.append(AvailableInventoryItemResponse(
+            item_id=item.id,
+            item_name=item.item_name,
+            asset_type_name=type_map.get(item.asset_type_id),
+            available_count=max(0, item.current_count - item.issued_count),
+            unit_cost=item.unit_cost,
+            is_kit_item=kit_item is not None,
+            is_required_kit=bool(kit_item and kit_item.is_required),
+            already_issued_to_employee=item.id in issued_item_ids,
         ))
-    return responses
+    available_inventory.sort(key=lambda i: i.item_name)
+
+    return AssetsOverviewResponse(
+        active_issuances=active_issuances,
+        kit_summary=KitSummaryResponse(**kit_summary),
+        available_inventory=available_inventory,
+    )
+
+
+@router.post("/{employee_id}/assets/issue", response_model=AssetIssuanceResponse, status_code=status.HTTP_201_CREATED)
+async def issue_asset_to_employee(
+    employee_id: UUID,
+    data: IssueAssetToEmployeeRequest,
+    db: AsyncSession = Depends(get_db),
+    token_data: dict = Depends(get_token_data),
+):
+    """Issue an inventory item directly to an employee (the employee-centric issuance flow)."""
+    org_id = UUID(token_data.get("org_id"))
+    user_id = UUID(token_data.get("sub"))
+    role = token_data.get("role", "")
+
+    if role not in GUARD_KIT_MANAGE_ROLES | {"zone_manager"}:
+        raise HTTPException(status_code=403, detail="Not authorized to issue assets")
+
+    employee = (
+        await db.execute(select(Employee).where(Employee.id == employee_id, Employee.org_id == org_id))
+    ).scalar_one_or_none()
+    if not employee:
+        raise HTTPException(status_code=404, detail="Employee not found")
+    if employee.employment_status not in (EmploymentStatus.ACTIVE, EmploymentStatus.REHIRED):
+        raise HTTPException(status_code=400, detail="Assets can only be issued to active or rehired employees")
+
+    if role == "zone_manager":
+        from middleware.zone_scope import get_zone_ids_for_user
+        from models.zone import Region
+        allowed_zone_ids = await get_zone_ids_for_user(user_id, role, org_id, db)
+        if employee.region_id is None:
+            raise HTTPException(status_code=403, detail="You can only issue assets to guards in your assigned zones")
+        region = (
+            await db.execute(select(Region).where(Region.id == employee.region_id, Region.org_id == org_id))
+        ).scalar_one_or_none()
+        if region is None or region.zone_id not in allowed_zone_ids:
+            raise HTTPException(status_code=403, detail="You can only issue assets to guards in your assigned zones")
+
+    if data.quantity <= 0:
+        raise HTTPException(status_code=400, detail="Quantity must be positive")
+
+    item = (
+        await db.execute(select(InventoryItem).where(InventoryItem.id == data.item_id, InventoryItem.org_id == org_id))
+    ).scalar_one_or_none()
+    if not item:
+        raise HTTPException(status_code=404, detail="Inventory item not found")
+
+    available = item.current_count - item.issued_count
+    if data.quantity > available:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Only {available} units available. Cannot issue {data.quantity}.",
+        )
+
+    item.issued_count += data.quantity
+
+    issuance = InventoryIssuance(
+        org_id=org_id,
+        item_id=item.id,
+        issued_to_type="employee",
+        issued_to_id=employee.id,
+        issued_to_name=f"{employee.first_name} {employee.last_name}",
+        quantity_issued=data.quantity,
+        quantity_returned=0,
+        issue_date=data.issue_date,
+        expected_return_date=data.expected_return_date,
+        issue_condition=data.issue_condition,
+        status="active",
+        return_status="pending",
+        notes=data.notes,
+        created_by=user_id,
+    )
+    db.add(issuance)
+    await db.flush()
+
+    txn = InventoryTransaction(
+        org_id=org_id,
+        item_id=item.id,
+        transaction_type="issue",
+        quantity=data.quantity,
+        direction="out",
+        reference_type="employee",
+        reference_id=employee.id,
+        reference_name=issuance.issued_to_name,
+        transaction_date=data.issue_date,
+        notes=data.notes,
+        created_by=user_id,
+    )
+    db.add(txn)
+    await db.commit()
+
+    enriched = await build_employee_asset_issuances(db, org_id, employee_id)
+    return next(i for i in enriched if i.issuance_id == issuance.id)
 
 
 @router.post("/{employee_id}/assets/bulk-return")

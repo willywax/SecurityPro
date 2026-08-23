@@ -9,8 +9,10 @@ import { Label } from '../components/ui/label';
 import { Textarea } from '../components/ui/textarea';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '../components/ui/select';
 import { Badge } from '../components/ui/badge';
+import { Progress } from '../components/ui/progress';
 import { EmptyState } from '../components/ui/empty-state';
-import { AlertTriangle, ArrowLeft, ArrowRightLeft, Camera, CheckCircle, CreditCard, Download, Eye, File, FileText, Heart, Loader2, MapPin, Package, Printer, Plus, Save, Trash2, Upload, User, Users, X, XCircle } from 'lucide-react';
+import { LoadingButton } from '@/components/common/LoadingButton';
+import { AlertTriangle, ArrowLeft, ArrowRightLeft, Camera, CheckCircle, CreditCard, Download, Eye, File, FileText, Heart, Loader2, MapPin, Package, Printer, Plus, Save, Search, ShieldCheck, Trash2, Upload, User, Users, X, XCircle } from 'lucide-react';
 import { toast } from 'sonner';
 import employeeService from '@/services/employeeService';
 import { useAuth } from '../context/AuthContext';
@@ -154,6 +156,10 @@ const EmployeeDetail = () => {
   const [showReturnModal, setShowReturnModal] = useState(false);
   // keyed by issuance_id: { action: 'skip'|'returning'|'absconded', qty: string, condition: 'good', notes: '' }
   const [returnState, setReturnState] = useState({});
+  const [issueForm, setIssueForm] = useState({ item_id: '', quantity: '1', issue_condition: 'good', issue_date: new Date().toISOString().split('T')[0], expected_return_date: '', notes: '' });
+  const [issueErrors, setIssueErrors] = useState({});
+  const [issueSearch, setIssueSearch] = useState('');
+  const [issueFilterTab, setIssueFilterTab] = useState('all'); // all|kit|other
   const [refereeSaving, setRefereeSaving] = useState(false);
   const [kinSaving, setKinSaving] = useState(false);
   const [historySaving, setHistorySaving] = useState(false);
@@ -175,6 +181,7 @@ const EmployeeDetail = () => {
   const kinQuery = useQuery({ queryKey: ['employee', id, 'next-of-kin'], queryFn: () => employeeService.getNextOfKin(id), enabled: !!id });
   const issuedAssetsQuery = useQuery({ queryKey: ['employee', id, 'issued-assets'], queryFn: () => employeeService.getIssuedAssets(id), enabled: !!id });
   const assetsQuery = useQuery({ queryKey: ['employee', id, 'assets'], queryFn: () => employeeService.getAssets(id), enabled: !!id });
+  const assetsOverviewQuery = useQuery({ queryKey: ['employee', id, 'assets-overview'], queryFn: () => employeeService.getAssetsOverview(id), enabled: !!id });
   const contractsQuery = useQuery({ queryKey: ['employee', id, 'contracts'], queryFn: () => employeeService.getContracts(id), enabled: !!id });
   const historyQuery = useQuery({ queryKey: ['employee', id, 'employment-history'], queryFn: () => employeeService.getEmploymentHistory(id), enabled: !!id });
   const documentsQuery = useQuery({
@@ -290,13 +297,31 @@ const EmployeeDetail = () => {
     mutationFn: (payload) => employeeService.bulkReturnAssets(id, payload),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['employee', id, 'assets'] });
+      queryClient.invalidateQueries({ queryKey: ['employee', id, 'assets-overview'] });
       queryClient.invalidateQueries({ queryKey: ['employee', id, 'issued-assets'] });
       queryClient.invalidateQueries({ queryKey: ['inventory'] });
+      queryClient.invalidateQueries({ queryKey: ['employees'] });
       setShowReturnModal(false);
       setReturnState({});
       toast.success('Asset return processed');
     },
     onError: (error) => toast.error(formatApiError(error, 'Failed to process return')),
+  });
+
+  const issueAssetMutation = useMutation({
+    mutationFn: (payload) => employeeService.issueAsset(id, payload),
+    onSuccess: (data) => {
+      queryClient.invalidateQueries({ queryKey: ['employee', id, 'assets'] });
+      queryClient.invalidateQueries({ queryKey: ['employee', id, 'assets-overview'] });
+      queryClient.invalidateQueries({ queryKey: ['employee', id, 'issued-assets'] });
+      queryClient.invalidateQueries({ queryKey: ['inventory'] });
+      queryClient.invalidateQueries({ queryKey: ['employees'] });
+      setIssueForm({ item_id: '', quantity: '1', issue_condition: 'good', issue_date: new Date().toISOString().split('T')[0], expected_return_date: '', notes: '' });
+      setIssueErrors({});
+      setIssueSearch('');
+      toast.success(`${data.item_name || 'Item'} issued to ${employee?.first_name || 'employee'}`);
+    },
+    onError: (error) => toast.error(formatApiError(error, 'Failed to issue asset')),
   });
 
   const deletePhoto = useMutation({
@@ -1158,115 +1183,320 @@ const EmployeeDetail = () => {
           )}
         </TabsContent>
 
-        <TabsContent value="assets" className="mt-6 space-y-4">
+        <TabsContent value="assets" className="mt-6">
           {(() => {
-            const assets = assetsQuery.data || [];
-            const totalIssued = assets.reduce((s, a) => s + a.quantity_issued, 0);
-            const totalReturned = assets.reduce((s, a) => s + a.quantity_returned, 0);
-            const totalOutstanding = assets.reduce((s, a) => s + a.quantity_outstanding, 0);
-            const totalAbsconded = assets.filter(a => a.return_status === 'absconded').length;
-            const hasOutstanding = assets.some(a => a.quantity_outstanding > 0 && a.return_status !== 'absconded');
-            const RETURN_STATUS_BADGE = {
-              pending: 'bg-slate-100 text-slate-600 border-slate-200',
-              partially_returned: 'bg-amber-100 text-amber-700 border-amber-200',
-              fully_returned: 'bg-emerald-100 text-emerald-700 border-emerald-200',
-              lost: 'bg-red-100 text-red-700 border-red-200',
-              absconded: 'bg-red-100 text-red-700 border-red-200',
+            const overview = assetsOverviewQuery.data;
+            const kit = overview?.kit_summary;
+            const activeIssuances = overview?.active_issuances || [];
+            const availableInventory = overview?.available_inventory || [];
+
+            const kitPercent = kit && kit.total_kit_items > 0
+              ? Math.round((kit.issued_kit_items / kit.total_kit_items) * 100)
+              : 0;
+            const kitColor = !kit || kit.total_kit_items === 0
+              ? 'slate'
+              : kitPercent === 100 ? 'emerald' : kitPercent >= 75 ? 'amber' : 'red';
+            const KIT_BAR_CLASS = { emerald: 'bg-emerald-500', amber: 'bg-amber-500', red: 'bg-red-500', slate: 'bg-slate-300' };
+            const KIT_BADGE_CLASS = {
+              emerald: 'bg-emerald-100 text-emerald-700 border-emerald-200',
+              amber: 'bg-amber-100 text-amber-700 border-amber-200',
+              red: 'bg-red-100 text-red-700 border-red-200',
+              slate: 'bg-slate-100 text-slate-600 border-slate-200',
             };
-            const RETURN_STATUS_LABEL = {
-              pending: 'Pending',
-              partially_returned: 'Partial',
-              fully_returned: 'Returned',
-              lost: 'Lost',
-              absconded: 'Absconded',
+            const optionalIssued = kit ? kit.issued_kit_items - kit.issued_required : 0;
+            const optionalTotal = kit ? kit.total_kit_items - kit.required_items : 0;
+
+            const openReturnModalFor = (issuanceId, outstandingQty) => {
+              setReturnState({ [issuanceId]: { action: 'returning', qty: String(outstandingQty), condition: 'good', notes: '' } });
+              setShowReturnModal(true);
             };
+
+            const selectItemForIssue = (itemId) => {
+              setIssueForm(f => ({ ...f, item_id: itemId, quantity: '1' }));
+              setIssueErrors({});
+            };
+
+            const selectedInventoryItem = availableInventory.find(i => i.item_id === issueForm.item_id);
+
+            const filteredInventory = availableInventory.filter(i => {
+              if (issueFilterTab === 'kit' && !i.is_kit_item) return false;
+              if (issueFilterTab === 'other' && i.is_kit_item) return false;
+              const term = issueSearch.trim().toLowerCase();
+              if (!term) return true;
+              return i.item_name.toLowerCase().includes(term) || i.asset_type_name?.toLowerCase().includes(term);
+            });
+
+            const submitIssue = () => {
+              const errs = {};
+              if (!issueForm.item_id) errs.item_id = 'Select an item';
+              const qty = Number(issueForm.quantity);
+              if (!qty || qty <= 0) errs.quantity = 'Must be > 0';
+              if (selectedInventoryItem && qty > selectedInventoryItem.available_count) errs.quantity = `Only ${selectedInventoryItem.available_count} available`;
+              if (!issueForm.issue_date) errs.issue_date = 'Required';
+              if (Object.keys(errs).length) { setIssueErrors(errs); return; }
+              issueAssetMutation.mutate({
+                item_id: issueForm.item_id,
+                quantity: qty,
+                issue_condition: issueForm.issue_condition,
+                issue_date: issueForm.issue_date,
+                expected_return_date: issueForm.expected_return_date || undefined,
+                notes: issueForm.notes || undefined,
+              });
+            };
+
             return (
-              <>
-                {/* Summary cards */}
-                <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
-                  {[
-                    { label: 'Total Issued', value: totalIssued, color: 'text-slate-900' },
-                    { label: 'Returned', value: totalReturned, color: 'text-emerald-700' },
-                    { label: 'Outstanding', value: totalOutstanding, color: 'text-amber-700' },
-                    { label: 'Absconded', value: totalAbsconded, color: 'text-red-700' },
-                  ].map(({ label, value, color }) => (
-                    <Card key={label}>
-                      <CardContent className="p-4">
-                        <p className="text-xs text-slate-500 mb-1">{label}</p>
-                        <p className={`text-2xl font-bold ${color}`}>{value}</p>
+              <div className="grid grid-cols-1 lg:grid-cols-2 gap-6 items-start">
+                {/* LEFT COLUMN */}
+                <div className="space-y-4">
+                  <h3 className="text-base font-semibold text-slate-900">Assets Issued to {employee?.first_name} {employee?.last_name}</h3>
+
+                  {/* Kit Status Card */}
+                  <Card>
+                    <CardContent className="p-5">
+                      {assetsOverviewQuery.isLoading ? (
+                        <div className="flex justify-center py-6"><Loader2 className="w-5 h-5 animate-spin text-slate-400" /></div>
+                      ) : !kit || kit.total_kit_items === 0 ? (
+                        <div className="text-center py-3">
+                          <ShieldCheck className="w-8 h-8 text-slate-300 mx-auto mb-2" />
+                          <p className="text-sm text-slate-500">No standard guard kit has been defined yet.</p>
+                          <Link to="/inventory/guard-kit" className="text-xs text-blue-600 hover:underline">Set up the guard kit →</Link>
+                        </div>
+                      ) : (
+                        <>
+                          <div className="flex items-end justify-between">
+                            <div>
+                              <p className="text-3xl font-bold text-slate-900">{kit.kit_score}</p>
+                              <p className="text-sm text-slate-500">Kit Items Issued</p>
+                            </div>
+                            <Badge variant="outline" className={KIT_BADGE_CLASS[kitColor]}>
+                              {kit.kit_complete ? 'Complete' : `${kitPercent}%`}
+                            </Badge>
+                          </div>
+                          <Progress value={kitPercent} className={`h-2 mt-3 [&>div]:${KIT_BAR_CLASS[kitColor]}`} />
+                          <div className="flex items-center gap-2 mt-3">
+                            <Badge variant="outline" className="bg-red-50 text-red-700 border-red-200 font-normal">
+                              Required: {kit.required_score}
+                            </Badge>
+                            <Badge variant="outline" className="bg-slate-50 text-slate-600 border-slate-200 font-normal">
+                              Optional: {optionalIssued}/{optionalTotal}
+                            </Badge>
+                          </div>
+                        </>
+                      )}
+                    </CardContent>
+                  </Card>
+
+                  {/* Missing Kit Items */}
+                  {kit && !kit.kit_complete && (kit.missing_required.length > 0 || kit.missing_optional.length > 0) && (
+                    <Card>
+                      <CardContent className="p-4 space-y-3">
+                        <h4 className="text-sm font-semibold text-slate-900">Missing Items</h4>
+                        {kit.missing_required.length > 0 && (
+                          <div className="space-y-1.5">
+                            {kit.missing_required.map(m => (
+                              <div key={m.item_id} className="flex items-center justify-between gap-2 text-sm">
+                                <span className="flex items-center gap-1.5 text-slate-700">
+                                  <Badge className="bg-red-100 text-red-700 text-[10px]">Required</Badge>
+                                  {m.item_name}
+                                </span>
+                                <Button size="sm" variant="outline" onClick={() => selectItemForIssue(m.item_id)}>Issue Now</Button>
+                              </div>
+                            ))}
+                          </div>
+                        )}
+                        {kit.missing_optional.length > 0 && (
+                          <div className="space-y-1.5">
+                            {kit.missing_optional.map(m => (
+                              <div key={m.item_id} className="flex items-center justify-between gap-2 text-sm">
+                                <span className="flex items-center gap-1.5 text-slate-700">
+                                  <Badge className="bg-slate-100 text-slate-600 text-[10px]">Optional</Badge>
+                                  {m.item_name}
+                                </span>
+                                <Button size="sm" variant="outline" onClick={() => selectItemForIssue(m.item_id)}>Issue Now</Button>
+                              </div>
+                            ))}
+                          </div>
+                        )}
                       </CardContent>
                     </Card>
-                  ))}
+                  )}
+
+                  {/* Current Assets table */}
+                  <div>
+                    <h4 className="text-sm font-semibold text-slate-900 mb-2">Current Assets</h4>
+                    {assetsOverviewQuery.isLoading ? (
+                      <div className="flex justify-center py-12"><Loader2 className="w-6 h-6 animate-spin" /></div>
+                    ) : assetsOverviewQuery.isError ? (
+                      <Card><CardContent className="py-12 text-center text-red-600">{formatApiError(assetsOverviewQuery.error, 'Failed to load assets')}</CardContent></Card>
+                    ) : !activeIssuances.length ? (
+                      <EmptyState text="No inventory assets are currently issued to this employee." />
+                    ) : (
+                      <div className="overflow-x-auto rounded-lg border border-slate-200">
+                        <table className="w-full text-sm">
+                          <thead className="bg-slate-50 border-b border-slate-200">
+                            <tr>
+                              <th className="text-left px-3 py-2.5 font-medium text-slate-600">Item</th>
+                              <th className="text-left px-3 py-2.5 font-medium text-slate-600">Kit?</th>
+                              <th className="text-right px-3 py-2.5 font-medium text-slate-600">Qty</th>
+                              <th className="text-left px-3 py-2.5 font-medium text-slate-600">Issued</th>
+                              <th className="text-left px-3 py-2.5 font-medium text-slate-600">Condition</th>
+                              <th className="text-left px-3 py-2.5 font-medium text-slate-600">Status</th>
+                              <th className="text-right px-3 py-2.5 font-medium text-slate-600">Actions</th>
+                            </tr>
+                          </thead>
+                          <tbody className="divide-y divide-slate-100">
+                            {activeIssuances.map(a => (
+                              <tr key={a.issuance_id} className="hover:bg-slate-50">
+                                <td className="px-3 py-2.5">
+                                  <p className="font-medium text-slate-900">{a.item_name || '—'}</p>
+                                  <p className="text-xs text-slate-500">{a.asset_type_name || '—'}</p>
+                                </td>
+                                <td className="px-3 py-2.5">
+                                  {a.is_required_kit ? (
+                                    <Badge className="bg-red-100 text-red-700 text-[10px]">Required</Badge>
+                                  ) : a.is_kit_item ? (
+                                    <Badge className="bg-amber-100 text-amber-700 text-[10px]">Optional</Badge>
+                                  ) : null}
+                                </td>
+                                <td className="px-3 py-2.5 text-right text-slate-700">{a.quantity_outstanding}</td>
+                                <td className="px-3 py-2.5 text-slate-600">{formatDate(a.issue_date)}</td>
+                                <td className="px-3 py-2.5 text-slate-600 capitalize">{a.issue_condition}</td>
+                                <td className="px-3 py-2.5">
+                                  <div className="flex items-center gap-1.5 flex-wrap">
+                                    <Badge variant="outline" className={a.quantity_returned > 0 ? 'bg-amber-100 text-amber-700 border-amber-200' : 'bg-emerald-100 text-emerald-700 border-emerald-200'}>
+                                      {a.quantity_returned > 0 ? 'Partial' : 'Active'}
+                                    </Badge>
+                                    {a.is_overdue && <Badge variant="outline" className="bg-red-100 text-red-700 border-red-200">Overdue</Badge>}
+                                  </div>
+                                </td>
+                                <td className="px-3 py-2.5 text-right">
+                                  <Button size="sm" variant="outline" onClick={() => openReturnModalFor(a.issuance_id, a.quantity_outstanding)}>Return</Button>
+                                </td>
+                              </tr>
+                            ))}
+                          </tbody>
+                        </table>
+                      </div>
+                    )}
+                  </div>
                 </div>
 
-                {/* Return button */}
-                {hasOutstanding && (
-                  <div className="flex justify-end">
-                    <Button
-                      className="bg-[#0F172A] hover:bg-slate-800"
-                      onClick={() => {
-                        const initial = {};
-                        assets.forEach(a => {
-                          if (a.quantity_outstanding > 0 && a.return_status !== 'absconded') {
-                            initial[a.issuance_id] = { action: 'skip', qty: String(a.quantity_outstanding), condition: 'good', notes: '' };
-                          }
-                        });
-                        setReturnState(initial);
-                        setShowReturnModal(true);
-                      }}
-                    >
-                      <ArrowRightLeft className="w-4 h-4 mr-2" />Return Assets
-                    </Button>
-                  </div>
-                )}
+                {/* RIGHT COLUMN */}
+                <Card>
+                  <CardContent className="p-5 space-y-3">
+                    <h3 className="text-base font-semibold text-slate-900">Issue Asset to {employee?.first_name} {employee?.last_name}</h3>
 
-                {/* Table */}
-                {assetsQuery.isLoading ? (
-                  <div className="flex justify-center py-12"><Loader2 className="w-6 h-6 animate-spin" /></div>
-                ) : assetsQuery.isError ? (
-                  <Card><CardContent className="py-12 text-center text-red-600">{formatApiError(assetsQuery.error, 'Failed to load assets')}</CardContent></Card>
-                ) : !assets.length ? (
-                  <EmptyState text="No inventory assets have been issued to this employee yet." />
-                ) : (
-                  <div className="overflow-x-auto rounded-lg border border-slate-200">
-                    <table className="w-full text-sm">
-                      <thead className="bg-slate-50 border-b border-slate-200">
-                        <tr>
-                          <th className="text-left px-4 py-2.5 font-medium text-slate-600">Item</th>
-                          <th className="text-left px-4 py-2.5 font-medium text-slate-600">Type</th>
-                          <th className="text-right px-4 py-2.5 font-medium text-slate-600">Issued</th>
-                          <th className="text-right px-4 py-2.5 font-medium text-slate-600">Returned</th>
-                          <th className="text-right px-4 py-2.5 font-medium text-slate-600">Outstanding</th>
-                          <th className="text-left px-4 py-2.5 font-medium text-slate-600">Issue Date</th>
-                          <th className="text-left px-4 py-2.5 font-medium text-slate-600">Status</th>
-                        </tr>
-                      </thead>
-                      <tbody className="divide-y divide-slate-100">
-                        {assets.map(a => (
-                          <tr key={a.issuance_id} className="hover:bg-slate-50">
-                            <td className="px-4 py-3 font-medium text-slate-900">{a.item_name || '—'}</td>
-                            <td className="px-4 py-3 text-slate-500">{a.asset_type_name || '—'}</td>
-                            <td className="px-4 py-3 text-right text-slate-700">{a.quantity_issued}</td>
-                            <td className="px-4 py-3 text-right text-slate-700">{a.quantity_returned}</td>
-                            <td className="px-4 py-3 text-right font-semibold text-slate-900">{a.quantity_outstanding}</td>
-                            <td className="px-4 py-3 text-slate-600">{formatDate(a.issue_date)}</td>
-                            <td className="px-4 py-3">
-                              <div className="flex items-center gap-1.5 flex-wrap">
-                                <Badge variant="outline" className={RETURN_STATUS_BADGE[a.return_status] || 'bg-slate-100 text-slate-600'}>
-                                  {RETURN_STATUS_LABEL[a.return_status] || a.return_status}
-                                </Badge>
-                                {a.is_overdue && (
-                                  <Badge variant="outline" className="bg-amber-100 text-amber-700 border-amber-200">Overdue</Badge>
-                                )}
+                    <div className="flex gap-1">
+                      {[{ key: 'all', label: 'All' }, { key: 'kit', label: 'Kit Items' }, { key: 'other', label: 'Other' }].map(t => (
+                        <button
+                          key={t.key}
+                          onClick={() => setIssueFilterTab(t.key)}
+                          className={`text-xs px-3 py-1.5 rounded-full font-medium transition-colors ${issueFilterTab === t.key ? 'bg-slate-900 text-white' : 'bg-slate-100 text-slate-600 hover:bg-slate-200'}`}
+                        >
+                          {t.label}
+                        </button>
+                      ))}
+                    </div>
+
+                    <div className="relative">
+                      <Search className="absolute left-2.5 top-1/2 -translate-y-1/2 w-3.5 h-3.5 text-slate-400 pointer-events-none" />
+                      <Input
+                        placeholder="Search items..."
+                        className="pl-8 h-9 text-sm"
+                        value={issueSearch}
+                        onChange={e => setIssueSearch(e.target.value)}
+                      />
+                    </div>
+
+                    <div className={`border rounded-lg overflow-hidden ${issueErrors.item_id ? 'border-red-400' : 'border-slate-200'}`}>
+                      <div className="max-h-52 overflow-y-auto divide-y divide-slate-50">
+                        {assetsOverviewQuery.isLoading ? (
+                          <div className="flex items-center justify-center py-8"><Loader2 className="w-4 h-4 animate-spin text-slate-400" /></div>
+                        ) : filteredInventory.length === 0 ? (
+                          <p className="text-sm text-slate-400 text-center py-8">No items found</p>
+                        ) : filteredInventory.map(i => {
+                          const isSelected = issueForm.item_id === i.item_id;
+                          const outOfStock = i.available_count <= 0;
+                          return (
+                            <button
+                              key={i.item_id}
+                              type="button"
+                              disabled={outOfStock}
+                              onClick={() => selectItemForIssue(i.item_id)}
+                              className={`w-full flex items-center justify-between gap-2 px-3 py-2.5 text-left transition-colors ${
+                                outOfStock ? 'opacity-50 cursor-not-allowed' : 'hover:bg-slate-50'
+                              } ${isSelected ? 'bg-blue-50 border-l-2 border-blue-500' : ''}`}
+                            >
+                              <div className="min-w-0">
+                                <p className="text-sm font-medium text-slate-900 truncate">{i.item_name}</p>
+                                <p className="text-xs text-slate-500 truncate">
+                                  {i.asset_type_name} · {outOfStock ? 'Out of stock' : `Available: ${i.available_count}`}
+                                </p>
                               </div>
-                            </td>
-                          </tr>
-                        ))}
-                      </tbody>
-                    </table>
-                  </div>
-                )}
-              </>
+                              <div className="flex items-center gap-1 shrink-0">
+                                {i.is_required_kit && <Badge className="bg-red-100 text-red-700 text-[10px]">KIT · Required</Badge>}
+                                {i.is_kit_item && !i.is_required_kit && <Badge className="bg-amber-100 text-amber-700 text-[10px]">KIT · Optional</Badge>}
+                                {i.already_issued_to_employee && <Badge className="bg-slate-100 text-slate-500 text-[10px]">Already Issued</Badge>}
+                              </div>
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+                    {issueErrors.item_id && <p className="text-xs text-red-600">{issueErrors.item_id}</p>}
+
+                    <div className="grid grid-cols-2 gap-3">
+                      <div>
+                        <label className="text-sm font-medium text-slate-700 block mb-1">Quantity *</label>
+                        <Input
+                          type="number" min="1" max={selectedInventoryItem?.available_count || undefined}
+                          value={issueForm.quantity}
+                          onChange={e => setIssueForm(f => ({ ...f, quantity: e.target.value }))}
+                          className={issueErrors.quantity ? 'border-red-500' : ''}
+                        />
+                        {selectedInventoryItem && <p className="text-xs text-slate-400 mt-1">Available in store: {selectedInventoryItem.available_count}</p>}
+                        {issueErrors.quantity && <p className="text-xs text-red-600 mt-1">{issueErrors.quantity}</p>}
+                      </div>
+                      <div>
+                        <label className="text-sm font-medium text-slate-700 block mb-1">Condition</label>
+                        <Select value={issueForm.issue_condition} onValueChange={v => setIssueForm(f => ({ ...f, issue_condition: v }))}>
+                          <SelectTrigger><SelectValue /></SelectTrigger>
+                          <SelectContent>
+                            <SelectItem value="good">Good</SelectItem>
+                            <SelectItem value="fair">Fair</SelectItem>
+                            <SelectItem value="poor">Poor</SelectItem>
+                          </SelectContent>
+                        </Select>
+                      </div>
+                    </div>
+
+                    <div className="grid grid-cols-2 gap-3">
+                      <div>
+                        <label className="text-sm font-medium text-slate-700 block mb-1">Issue Date *</label>
+                        <Input type="date" value={issueForm.issue_date} onChange={e => setIssueForm(f => ({ ...f, issue_date: e.target.value }))} />
+                      </div>
+                      <div>
+                        <label className="text-sm font-medium text-slate-700 block mb-1">Expected Return</label>
+                        <Input type="date" value={issueForm.expected_return_date} onChange={e => setIssueForm(f => ({ ...f, expected_return_date: e.target.value }))} />
+                      </div>
+                    </div>
+
+                    <div>
+                      <label className="text-sm font-medium text-slate-700 block mb-1">Notes</label>
+                      <Input value={issueForm.notes} onChange={e => setIssueForm(f => ({ ...f, notes: e.target.value }))} placeholder="Optional" />
+                    </div>
+
+                    <LoadingButton
+                      className="w-full bg-blue-600 hover:bg-blue-700"
+                      loading={issueAssetMutation.isPending}
+                      disabled={!issueForm.item_id || !Number(issueForm.quantity)}
+                      onClick={submitIssue}
+                    >
+                      Issue to {employee?.first_name}
+                    </LoadingButton>
+                  </CardContent>
+                </Card>
+              </div>
             );
           })()}
         </TabsContent>

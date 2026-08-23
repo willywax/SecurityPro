@@ -104,6 +104,16 @@ class InventoryIssuance(BaseModel):
     )
 
 
+class GuardKitItem(BaseModel):
+    """Defines the standard set of inventory items every guard should hold."""
+    __tablename__ = "guard_kit_items"
+
+    item_id = Column(UUID(as_uuid=True), ForeignKey("inventory_items.id", ondelete="RESTRICT"), nullable=False, index=True)
+    item_name = Column(String, nullable=False)  # snapshot at time item was added to the kit
+    is_required = Column(Boolean, default=True, nullable=False)
+    notes = Column(Text, nullable=True)
+
+
 class WrittenOffRegister(BaseModel):
     """Permanent log of all write-offs."""
     __tablename__ = "written_off_register"

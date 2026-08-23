@@ -19,6 +19,7 @@ import InventoryDetail from './pages/InventoryDetail';
 import IssuancesPage from './pages/IssuancesPage';
 import WriteOffRegister from './pages/WriteOffRegister';
 import AssetTypesPage from './pages/AssetTypesPage';
+import GuardKitPage from './pages/GuardKitPage';
 import PayrollList from './pages/PayrollList';
 import PayrollCreate from './pages/PayrollCreate';
 import PayrollDetail from './pages/PayrollDetail';
@@ -80,6 +81,7 @@ function App() {
             <Route path="/issuances" element={<IssuancesPage />} />
             <Route path="/write-offs" element={<WriteOffRegister />} />
             <Route path="/asset-types" element={<AssetTypesPage />} />
+            <Route path="/inventory/guard-kit" element={<GuardKitPage />} />
             <Route path="/payroll" element={<PayrollList />} />
             <Route path="/payroll/new" element={<PayrollCreate />} />
             <Route path="/payroll/:id" element={<PayrollDetail />} />
