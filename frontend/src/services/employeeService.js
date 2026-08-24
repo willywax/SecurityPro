@@ -292,6 +292,10 @@ const employeeService = {
     const response = await api.get(`/employees/${employeeId}/employment-periods`);
     return unwrapSingleResponse(response) || [];
   },
+  getCompletion: async (employeeId) => {
+    const response = await api.get(`/employees/${employeeId}/completion`);
+    return unwrapSingleResponse(response);
+  },
 };
 
 export default employeeService;

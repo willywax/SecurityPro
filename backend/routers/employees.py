@@ -151,6 +151,7 @@ class EmployeeResponse(BaseModel):
     availability_status: AvailabilityStatus = AvailabilityStatus.AVAILABLE
     kit_score: Optional[str] = None
     kit_complete: Optional[bool] = None
+    completion_percent: Optional[int] = None
     created_at: datetime
     updated_at: Optional[datetime] = None
     created_by: Optional[UUID] = None
@@ -466,6 +467,18 @@ class IssueAssetToEmployeeRequest(BaseModel):
     notes: Optional[str] = None
 
 
+class CompletionSectionResponse(BaseModel):
+    percent: int
+    complete: bool
+    missing_fields: Optional[List[str]] = None
+    kit_score: Optional[str] = None
+
+
+class CompletionResponse(BaseModel):
+    overall_percent: int
+    sections: dict[str, CompletionSectionResponse]
+
+
 class ReturnItem(BaseModel):
     issuance_id: UUID
     quantity_returned: int
@@ -546,7 +559,10 @@ async def build_employee_response(employee: Employee, db: AsyncSession) -> dict:
     return responses[0]
 
 
-async def build_employee_responses(employees: list[Employee], db: AsyncSession, kit_by_employee_id: dict = None) -> list[dict]:
+async def build_employee_responses(
+    employees: list[Employee], db: AsyncSession,
+    kit_by_employee_id: dict = None, completion_by_employee_id: dict = None,
+) -> list[dict]:
     """Enrich employees with region, zone, and current site labels using batched lookups."""
     from models.zone import Region, Zone
     from models.site import Site
@@ -576,11 +592,15 @@ async def build_employee_responses(employees: list[Employee], db: AsyncSession, 
         responses.append(build_employee_response_from_maps(
             employee, regions_by_id, zones_by_id, sites_by_id,
             kit=(kit_by_employee_id or {}).get(employee.id),
+            completion=(completion_by_employee_id or {}).get(employee.id),
         ))
     return responses
 
 
-def build_employee_response_from_maps(employee: Employee, regions_by_id: dict, zones_by_id: dict, sites_by_id: dict = None, kit: dict = None) -> dict:
+def build_employee_response_from_maps(
+    employee: Employee, regions_by_id: dict, zones_by_id: dict, sites_by_id: dict = None,
+    kit: dict = None, completion: dict = None,
+) -> dict:
     """Build an employee response from already-loaded region, zone, and site maps."""
     emp_dict = {c.key: getattr(employee, c.key) for c in employee.__table__.columns}
     emp_dict["region_name"] = None
@@ -590,6 +610,7 @@ def build_employee_response_from_maps(employee: Employee, regions_by_id: dict, z
     emp_dict["profile_photo"] = normalize_local_upload_url(employee.profile_photo)
     emp_dict["kit_score"] = kit["kit_score"] if kit else None
     emp_dict["kit_complete"] = kit["kit_complete"] if kit else None
+    emp_dict["completion_percent"] = completion["overall_percent"] if completion else None
 
     if employee.photo_path:
         try:
@@ -728,6 +749,109 @@ async def build_employee_asset_issuances(db: AsyncSession, org_id: UUID, employe
     return responses
 
 
+BASIC_DETAILS_FIELDS = [
+    "first_name", "last_name", "gender", "date_of_birth", "nationality",
+    "nin", "phone_1", "physical_address", "hire_date", "employment_status", "job_title",
+]
+
+
+async def compute_completion(db: AsyncSession, org_id: UUID, employees: List[Employee]) -> dict:
+    """Batch-compute the 8-section profile completion score for a set of employees.
+
+    No GCS calls (only checks `photo_path` presence, never signs a URL) and no N+1 —
+    everything below is one aggregate query per child table regardless of employee count.
+    """
+    if not employees:
+        return {}
+
+    employee_ids = [e.id for e in employees]
+
+    bank_rows = (await db.execute(
+        select(EmployeeBankAccount.employee_id, EmployeeBankAccount.bank_name,
+               EmployeeBankAccount.account_number, EmployeeBankAccount.account_name)
+        .where(EmployeeBankAccount.employee_id.in_(employee_ids))
+    )).all()
+    bank_complete_ids = {r.employee_id for r in bank_rows if r.bank_name and r.account_number and r.account_name}
+
+    referee_rows = (await db.execute(
+        select(EmployeeReferee.employee_id, EmployeeReferee.full_name,
+               EmployeeReferee.phone_number, EmployeeReferee.referee_relationship)
+        .where(EmployeeReferee.employee_id.in_(employee_ids))
+    )).all()
+    referee_complete_ids = {r.employee_id for r in referee_rows if r.full_name and r.phone_number and r.referee_relationship}
+
+    kin_rows = (await db.execute(
+        select(EmployeeNextOfKin.employee_id, EmployeeNextOfKin.full_name,
+               EmployeeNextOfKin.phone_1, EmployeeNextOfKin.kin_relationship)
+        .where(EmployeeNextOfKin.employee_id.in_(employee_ids))
+    )).all()
+    kin_complete_ids = {r.employee_id for r in kin_rows if r.full_name and r.phone_1 and r.kin_relationship}
+
+    active_contract_ids = {
+        r.employee_id for r in (await db.execute(
+            select(EmployeeContract.employee_id).where(
+                EmployeeContract.employee_id.in_(employee_ids),
+                EmployeeContract.status == ContractStatus.ACTIVE,
+            ).distinct()
+        )).all()
+    }
+
+    documented_ids = {
+        r.employee_id for r in (await db.execute(
+            select(EmployeeDocument.employee_id).where(
+                EmployeeDocument.employee_id.in_(employee_ids)
+            ).distinct()
+        )).all()
+    }
+
+    kit_items = (await db.execute(select(GuardKitItem).where(GuardKitItem.org_id == org_id))).scalars().all()
+    kit_item_ids = [k.item_id for k in kit_items]
+    issued_by_employee: dict = {}
+    if kit_item_ids:
+        issuance_rows = (await db.execute(
+            select(InventoryIssuance.issued_to_id, InventoryIssuance.item_id).where(
+                InventoryIssuance.org_id == org_id,
+                InventoryIssuance.issued_to_type == "employee",
+                InventoryIssuance.issued_to_id.in_(employee_ids),
+                InventoryIssuance.quantity_returned < InventoryIssuance.quantity_issued,
+                InventoryIssuance.item_id.in_(kit_item_ids),
+            )
+        )).all()
+        for issued_to_id, item_id in issuance_rows:
+            issued_by_employee.setdefault(issued_to_id, set()).add(item_id)
+
+    results = {}
+    for employee in employees:
+        missing_basic = [f for f in BASIC_DETAILS_FIELDS if not getattr(employee, f, None)]
+        basic_percent = round((len(BASIC_DETAILS_FIELDS) - len(missing_basic)) / len(BASIC_DETAILS_FIELDS) * 100)
+
+        kit_score = None
+        if not kit_items:
+            assets_percent = 100  # N/A when the org hasn't defined a kit — not penalized
+        else:
+            kit_summary = build_kit_summary(kit_items, issued_by_employee.get(employee.id, set()))
+            kit_score = kit_summary["kit_score"]
+            required_items = kit_summary["required_items"]
+            assets_percent = (
+                round(kit_summary["issued_required"] / required_items * 100) if required_items > 0 else 100
+            )
+
+        sections = {
+            "basic_details": {"percent": basic_percent, "complete": basic_percent == 100, "missing_fields": missing_basic},
+            "photo": {"percent": 100 if employee.photo_path else 0, "complete": bool(employee.photo_path)},
+            "bank_details": {"percent": 100 if employee.id in bank_complete_ids else 0, "complete": employee.id in bank_complete_ids},
+            "referee": {"percent": 100 if employee.id in referee_complete_ids else 0, "complete": employee.id in referee_complete_ids},
+            "next_of_kin": {"percent": 100 if employee.id in kin_complete_ids else 0, "complete": employee.id in kin_complete_ids},
+            "contract": {"percent": 100 if employee.id in active_contract_ids else 0, "complete": employee.id in active_contract_ids},
+            "assets": {"percent": assets_percent, "complete": assets_percent == 100, "kit_score": kit_score},
+            "documents": {"percent": 100 if employee.id in documented_ids else 0, "complete": employee.id in documented_ids},
+        }
+        overall_percent = round(sum(section["percent"] / 100 * 12.5 for section in sections.values()))
+        results[employee.id] = {"overall_percent": overall_percent, "sections": sections}
+
+    return results
+
+
 # ============ EMPLOYEE CRUD ENDPOINTS ============
 
 @router.post("", response_model=EmployeeResponse, status_code=status.HTTP_201_CREATED)
@@ -794,6 +918,9 @@ async def get_employees(
     region_id: Optional[UUID] = None,
     zone_id: Optional[UUID] = None,
     kit_status: Optional[str] = None,
+    completion_status: Optional[str] = None,
+    sort_by: Optional[str] = None,
+    sort_order: str = "desc",
     db: AsyncSession = Depends(get_db),
     token_data: dict = Depends(get_token_data)
 ):
@@ -803,6 +930,10 @@ async def get_employees(
 
     if kit_status and kit_status not in ("complete", "incomplete", "missing_required"):
         raise HTTPException(status_code=400, detail="kit_status must be one of complete, incomplete, missing_required")
+    if completion_status and completion_status not in ("complete", "nearly_complete", "incomplete"):
+        raise HTTPException(status_code=400, detail="completion_status must be one of complete, nearly_complete, incomplete")
+    if sort_order not in ("asc", "desc"):
+        raise HTTPException(status_code=400, detail="sort_order must be one of asc, desc")
 
     org_id = UUID(token_data.get("org_id"))
     user_id = UUID(token_data.get("sub"))
@@ -890,17 +1021,36 @@ async def get_employees(
             )
             query = query.where(issued_required_count_subq < required_items_count)
 
-    # Count total
-    count_query = select(func.count()).select_from(query.subquery())
-    total_result = await db.execute(count_query)
-    total = total_result.scalar()
-
-    # Paginate
+    # Fetch every matching employee (unpaginated) — needed because completion_status/sort_by
+    # filter and sort on a value computed from 5 child tables, which can't be done with a plain
+    # SQL OFFSET/LIMIT. Fine at this org's scale (hundreds of employees, a handful of queries
+    # total, no per-row network calls); would need revisiting for a much larger roster.
     query = query.order_by(Employee.created_at.desc())
-    query = query.offset((page - 1) * page_size).limit(page_size)
+    all_employees = (await db.execute(query)).scalars().all()
 
-    result = await db.execute(query)
-    employees = result.scalars().all()
+    completion_by_employee_id = await compute_completion(db, org_id, all_employees)
+
+    if completion_status:
+        def matches_completion(employee: Employee) -> bool:
+            percent = completion_by_employee_id[employee.id]["overall_percent"]
+            if completion_status == "complete":
+                return percent == 100
+            if completion_status == "nearly_complete":
+                return 75 <= percent < 100
+            return percent < 75  # incomplete
+
+        all_employees = [e for e in all_employees if matches_completion(e)]
+
+    if sort_by == "completion_percent":
+        all_employees = sorted(
+            all_employees,
+            key=lambda e: completion_by_employee_id[e.id]["overall_percent"],
+            reverse=(sort_order == "desc"),
+        )
+
+    total = len(all_employees)
+    start = (page - 1) * page_size
+    employees = all_employees[start:start + page_size]
 
     # Batch-compute kit scores for this page only (avoids N+1; skipped entirely if no kit is defined)
     kit_by_employee_id: dict = {}
@@ -929,7 +1079,7 @@ async def get_employees(
             }
 
     # Enrich with region/zone names without N+1 lookups.
-    enriched = await build_employee_responses(employees, db, kit_by_employee_id)
+    enriched = await build_employee_responses(employees, db, kit_by_employee_id, completion_by_employee_id)
 
     return EmployeeListResponse(
         employees=enriched,
@@ -1065,6 +1215,25 @@ async def get_employee(
         raise HTTPException(status_code=404, detail="Employee not found")
 
     return await build_employee_response(employee, db)
+
+
+@router.get("/{employee_id}/completion", response_model=CompletionResponse)
+async def get_employee_completion(
+    employee_id: UUID,
+    db: AsyncSession = Depends(get_db),
+    token_data: dict = Depends(get_token_data),
+):
+    """Profile completion score: 8 equally-weighted sections, 12.5% each."""
+    org_id = UUID(token_data.get("org_id"))
+
+    employee = (
+        await db.execute(select(Employee).where(Employee.id == employee_id, Employee.org_id == org_id))
+    ).scalar_one_or_none()
+    if not employee:
+        raise HTTPException(status_code=404, detail="Employee not found")
+
+    completion = (await compute_completion(db, org_id, [employee]))[employee.id]
+    return CompletionResponse(**completion)
 
 
 @router.get("/{employee_id}/issued-assets", response_model=List[EmployeeIssuedAssetResponse])

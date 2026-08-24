@@ -25,6 +25,7 @@ import { formatApiError } from '@/utils/errors';
 import { formatFileSize } from '@/utils/fileSize';
 import { LabeledInputField, LabeledSelectField, LabeledTextareaField } from '@/components/forms/labeled-fields';
 import { ID_TYPE_OPTIONS, RELATIONSHIP_OPTIONS } from '@/constants/contactOptions';
+import ProfileCompletionWidget, { getTabCompletionPercent, TabStatusIcon } from '@/components/employees/ProfileCompletionWidget';
 
 const statusColors = {
   active: 'bg-emerald-100 text-emerald-700 border-emerald-200',
@@ -165,6 +166,7 @@ const EmployeeDetail = () => {
   const [historySaving, setHistorySaving] = useState(false);
   const [bankSaving, setBankSaving] = useState(false);
   const [deletingDocId, setDeletingDocId] = useState(null);
+  const [activeTab, setActiveTab] = useState('profile');
 
   const employeeQuery = useQuery({ queryKey: ['employee', id], queryFn: () => employeeService.getById(id) });
   const regionsQuery = useQuery({ queryKey: ['regions', 'employee-form'], queryFn: () => regionService.getAll({ status_filter: 'active' }) });
@@ -202,6 +204,11 @@ const EmployeeDetail = () => {
   const transferHistoryQuery = useQuery({
     queryKey: ['employee', id, 'transfer-history'],
     queryFn: () => allocationService.getEmployeeTransfers(id),
+    enabled: !!id,
+  });
+  const completionQuery = useQuery({
+    queryKey: ['employee', id, 'completion'],
+    queryFn: () => employeeService.getCompletion(id),
     enabled: !!id,
   });
 
@@ -644,16 +651,22 @@ const EmployeeDetail = () => {
         </div>
       </div>
 
-      <Tabs defaultValue="profile" className="w-full">
+      <ProfileCompletionWidget
+        data={completionQuery.data}
+        loading={completionQuery.isLoading}
+        onSectionClick={(tab) => setActiveTab(tab)}
+      />
+
+      <Tabs value={activeTab} onValueChange={setActiveTab} className="w-full">
         <TabsList className="w-full justify-start border-b border-slate-200 bg-transparent p-0 h-auto flex-wrap">
-          <TabsTrigger value="profile" className="data-[state=active]:border-b-2 data-[state=active]:border-[#0F172A] data-[state=active]:bg-transparent rounded-none px-4 py-3"><User className="w-4 h-4 mr-2" />Profile</TabsTrigger>
+          <TabsTrigger value="profile" className="data-[state=active]:border-b-2 data-[state=active]:border-[#0F172A] data-[state=active]:bg-transparent rounded-none px-4 py-3"><User className="w-4 h-4 mr-2" />Profile<TabStatusIcon percent={getTabCompletionPercent(completionQuery.data?.sections, 'profile')} /></TabsTrigger>
           <TabsTrigger value="history" className="data-[state=active]:border-b-2 data-[state=active]:border-[#0F172A] data-[state=active]:bg-transparent rounded-none px-4 py-3"><FileText className="w-4 h-4 mr-2" />History</TabsTrigger>
-          <TabsTrigger value="bank" className="data-[state=active]:border-b-2 data-[state=active]:border-[#0F172A] data-[state=active]:bg-transparent rounded-none px-4 py-3"><CreditCard className="w-4 h-4 mr-2" />Bank</TabsTrigger>
-          <TabsTrigger value="referees" className="data-[state=active]:border-b-2 data-[state=active]:border-[#0F172A] data-[state=active]:bg-transparent rounded-none px-4 py-3"><Users className="w-4 h-4 mr-2" />Referees</TabsTrigger>
-          <TabsTrigger value="nextofkin" className="data-[state=active]:border-b-2 data-[state=active]:border-[#0F172A] data-[state=active]:bg-transparent rounded-none px-4 py-3"><Heart className="w-4 h-4 mr-2" />Next of Kin</TabsTrigger>
-          <TabsTrigger value="contracts" className="data-[state=active]:border-b-2 data-[state=active]:border-[#0F172A] data-[state=active]:bg-transparent rounded-none px-4 py-3"><FileText className="w-4 h-4 mr-2" />Contracts</TabsTrigger>
-          <TabsTrigger value="assets" className="data-[state=active]:border-b-2 data-[state=active]:border-[#0F172A] data-[state=active]:bg-transparent rounded-none px-4 py-3"><Package className="w-4 h-4 mr-2" />Assets</TabsTrigger>
-          <TabsTrigger value="documents" className="data-[state=active]:border-b-2 data-[state=active]:border-[#0F172A] data-[state=active]:bg-transparent rounded-none px-4 py-3"><File className="w-4 h-4 mr-2" />Documents</TabsTrigger>
+          <TabsTrigger value="bank" className="data-[state=active]:border-b-2 data-[state=active]:border-[#0F172A] data-[state=active]:bg-transparent rounded-none px-4 py-3"><CreditCard className="w-4 h-4 mr-2" />Bank<TabStatusIcon percent={getTabCompletionPercent(completionQuery.data?.sections, 'bank')} /></TabsTrigger>
+          <TabsTrigger value="referees" className="data-[state=active]:border-b-2 data-[state=active]:border-[#0F172A] data-[state=active]:bg-transparent rounded-none px-4 py-3"><Users className="w-4 h-4 mr-2" />Referees<TabStatusIcon percent={getTabCompletionPercent(completionQuery.data?.sections, 'referees')} /></TabsTrigger>
+          <TabsTrigger value="nextofkin" className="data-[state=active]:border-b-2 data-[state=active]:border-[#0F172A] data-[state=active]:bg-transparent rounded-none px-4 py-3"><Heart className="w-4 h-4 mr-2" />Next of Kin<TabStatusIcon percent={getTabCompletionPercent(completionQuery.data?.sections, 'nextofkin')} /></TabsTrigger>
+          <TabsTrigger value="contracts" className="data-[state=active]:border-b-2 data-[state=active]:border-[#0F172A] data-[state=active]:bg-transparent rounded-none px-4 py-3"><FileText className="w-4 h-4 mr-2" />Contracts<TabStatusIcon percent={getTabCompletionPercent(completionQuery.data?.sections, 'contracts')} /></TabsTrigger>
+          <TabsTrigger value="assets" className="data-[state=active]:border-b-2 data-[state=active]:border-[#0F172A] data-[state=active]:bg-transparent rounded-none px-4 py-3"><Package className="w-4 h-4 mr-2" />Assets<TabStatusIcon percent={getTabCompletionPercent(completionQuery.data?.sections, 'assets')} /></TabsTrigger>
+          <TabsTrigger value="documents" className="data-[state=active]:border-b-2 data-[state=active]:border-[#0F172A] data-[state=active]:bg-transparent rounded-none px-4 py-3"><File className="w-4 h-4 mr-2" />Documents<TabStatusIcon percent={getTabCompletionPercent(completionQuery.data?.sections, 'documents')} /></TabsTrigger>
           <TabsTrigger value="allocation" className="data-[state=active]:border-b-2 data-[state=active]:border-[#0F172A] data-[state=active]:bg-transparent rounded-none px-4 py-3"><MapPin className="w-4 h-4 mr-2" />Allocation</TabsTrigger>
         </TabsList>
 
