@@ -1,4 +1,3 @@
-import { useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
 import { Button } from '../components/ui/button';
@@ -11,14 +10,18 @@ import { Search, Plus, Loader2, Package } from 'lucide-react';
 import inventoryService from '@/services/inventoryService';
 import assetTypeService from '@/services/assetTypeService';
 import { useAuth } from '@/context/AuthContext';
+import { useFilterState } from '@/hooks/useFilterState';
+
+const FILTER_DEFAULTS = { search: '', asset_type_id: 'all', status: 'all' };
 
 const InventoryList = () => {
   const navigate = useNavigate();
   const { user } = useAuth();
   const isZoneManager = user?.role === 'zone_manager';
-  const [search, setSearch] = useState('');
-  const [typeFilter, setTypeFilter] = useState('all');
-  const [statusFilter, setStatusFilter] = useState('all');
+  const { filters, setFilters, clearFilters, hasActiveFilters } = useFilterState(FILTER_DEFAULTS);
+  const search = filters.search;
+  const typeFilter = filters.asset_type_id;
+  const statusFilter = filters.status;
 
   const { data: inventoryData, isLoading, isError } = useQuery({
     queryKey: ['inventory', { typeFilter, statusFilter }],
@@ -58,16 +61,16 @@ const InventoryList = () => {
       <div className="flex flex-col sm:flex-row gap-3">
         <div className="relative flex-1 max-w-md">
           <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-slate-400" />
-          <Input value={search} onChange={e => setSearch(e.target.value)} className="pl-9" placeholder="Search items..." />
+          <Input value={search} onChange={e => setFilters({ search: e.target.value })} className="pl-9" placeholder="Search items..." />
         </div>
-        <Select value={typeFilter} onValueChange={setTypeFilter}>
+        <Select value={typeFilter} onValueChange={(value) => setFilters({ asset_type_id: value })}>
           <SelectTrigger className="w-full sm:w-[200px]"><SelectValue placeholder="All Types" /></SelectTrigger>
           <SelectContent>
             <SelectItem value="all">All Types</SelectItem>
             {assetTypes.map(t => <SelectItem key={t.id} value={t.id}>{t.type_name}</SelectItem>)}
           </SelectContent>
         </Select>
-        <Select value={statusFilter} onValueChange={setStatusFilter}>
+        <Select value={statusFilter} onValueChange={(value) => setFilters({ status: value })}>
           <SelectTrigger className="w-full sm:w-[160px]"><SelectValue placeholder="All Statuses" /></SelectTrigger>
           <SelectContent>
             <SelectItem value="all">All Statuses</SelectItem>
@@ -75,6 +78,11 @@ const InventoryList = () => {
             <SelectItem value="inactive">Inactive</SelectItem>
           </SelectContent>
         </Select>
+        {hasActiveFilters && (
+          <Button variant="ghost" onClick={clearFilters} className="text-gray-500">
+            Clear Filters
+          </Button>
+        )}
       </div>
 
       {isLoading ? (

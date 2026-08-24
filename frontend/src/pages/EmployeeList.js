@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
-import { Link, useNavigate, useSearchParams } from 'react-router-dom';
+import { Link, useNavigate } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
+import { useFilterState } from '@/hooks/useFilterState';
 import { Button } from '../components/ui/button';
 import { Input } from '../components/ui/input';
 import {
@@ -20,7 +21,7 @@ import {
 } from '../components/ui/table';
 import { Badge } from '../components/ui/badge';
 import { Card, CardContent } from '../components/ui/card';
-import { Search, Plus, ChevronLeft, ChevronRight, User, Phone, Mail, Loader2, AlertTriangle, X } from 'lucide-react';
+import { Search, Plus, ChevronLeft, ChevronRight, User, Phone, Mail, Loader2, AlertTriangle, X, ArrowUp, ArrowDown, ArrowUpDown } from 'lucide-react';
 import employeeService from '@/services/employeeService';
 import regionService from '@/services/regionService';
 import zoneService from '@/services/zoneService';
@@ -57,6 +58,20 @@ const kitScoreColor = (kitScore, kitComplete) => {
     : 'bg-red-100 text-red-700 border-red-200';
 };
 
+const completionDotColor = (percent) => {
+  if (percent == null) return 'bg-slate-300';
+  if (percent >= 100) return 'bg-emerald-500';
+  if (percent >= 75) return 'bg-amber-500';
+  return 'bg-red-500';
+};
+
+const ProfileCompletionCell = ({ percent }) => (
+  <div className="flex items-center gap-2">
+    <span className={`w-2 h-2 rounded-full shrink-0 ${completionDotColor(percent)}`} />
+    <span className="text-sm text-slate-700">{percent != null ? `${percent}%` : '—'}</span>
+  </div>
+);
+
 const EmployeeAvatar = ({ employee, size = 'md' }) => {
   const sizeClasses = {
     sm: 'w-8 h-8 text-xs',
@@ -84,10 +99,22 @@ const EmployeeAvatar = ({ employee, size = 'md' }) => {
   );
 };
 
+const FILTER_DEFAULTS = {
+  search: '',
+  status: 'all',
+  availability: 'all',
+  zone: 'all',
+  region: 'all',
+  kit: 'all',
+  completion: 'all',
+  sort_by: '',
+  sort_order: 'desc',
+  page: '1',
+};
+
 const EmployeeList = () => {
   const navigate = useNavigate();
-  const [searchParams, setSearchParams] = useSearchParams();
-  const [search, setSearch] = useState(searchParams.get('search') || '');
+  const { filters, setFilters, setFilter, clearFilters, hasActiveFilters } = useFilterState(FILTER_DEFAULTS);
   const [bannerDismissed, setBannerDismissed] = useState(
     () => sessionStorage.getItem('contractExpiryDismissed') === '1'
   );
@@ -103,13 +130,27 @@ const EmployeeList = () => {
     sessionStorage.setItem('contractExpiryDismissed', '1');
     setBannerDismissed(true);
   };
+
+  const search = filters.search;
+  const statusFilter = filters.status;
+  const availabilityFilter = filters.availability;
+  const regionFilter = filters.region;
+  const zoneFilter = filters.zone;
+  const kitFilter = filters.kit;
+  const completionFilter = filters.completion;
+  const sortBy = filters.sort_by || null;
+  const sortOrder = filters.sort_order;
+  const page = Number(filters.page);
+
   const [debouncedSearch, setDebouncedSearch] = useState(search);
-  const [statusFilter, setStatusFilter] = useState(searchParams.get('status') || 'all');
-  const [availabilityFilter, setAvailabilityFilter] = useState(searchParams.get('availability') || 'all');
-  const [regionFilter, setRegionFilter] = useState(searchParams.get('region') || 'all');
-  const [zoneFilter, setZoneFilter] = useState(searchParams.get('zone') || 'all');
-  const [kitFilter, setKitFilter] = useState(searchParams.get('kit') || 'all');
-  const [page, setPage] = useState(Number(searchParams.get('page') || 1));
+
+  const toggleCompletionSort = () => {
+    if (sortBy !== 'completion_percent') {
+      setFilters({ sort_by: 'completion_percent', sort_order: 'asc', page: '1' });
+    } else {
+      setFilters({ sort_order: sortOrder === 'asc' ? 'desc' : 'asc', page: '1' });
+    }
+  };
 
   const zonesQuery = useQuery({ queryKey: ['zones', 'filter'], queryFn: () => zoneService.getAll() });
   const regionsQuery = useQuery({
@@ -125,20 +166,8 @@ const EmployeeList = () => {
     return () => window.clearTimeout(timer);
   }, [search]);
 
-  useEffect(() => {
-    const params = new URLSearchParams();
-    if (search) params.set('search', search);
-    if (statusFilter !== 'all') params.set('status', statusFilter);
-    if (availabilityFilter !== 'all') params.set('availability', availabilityFilter);
-    if (zoneFilter !== 'all') params.set('zone', zoneFilter);
-    if (regionFilter !== 'all') params.set('region', regionFilter);
-    if (kitFilter !== 'all') params.set('kit', kitFilter);
-    if (page > 1) params.set('page', String(page));
-    setSearchParams(params);
-  }, [availabilityFilter, kitFilter, page, regionFilter, search, setSearchParams, statusFilter, zoneFilter]);
-
   const { data, isLoading, isError, error } = useQuery({
-    queryKey: ['employees', { page, pageSize, search: debouncedSearch, statusFilter, availabilityFilter, regionFilter, zoneFilter, kitFilter }],
+    queryKey: ['employees', { page, pageSize, search: debouncedSearch, statusFilter, availabilityFilter, regionFilter, zoneFilter, kitFilter, completionFilter, sortBy, sortOrder }],
     queryFn: () =>
       employeeService.getAll({
         page,
@@ -149,6 +178,9 @@ const EmployeeList = () => {
         region_id: regionFilter !== 'all' ? regionFilter : undefined,
         zone_id: regionFilter === 'all' && zoneFilter !== 'all' ? zoneFilter : undefined,
         kit_status: kitFilter !== 'all' ? kitFilter : undefined,
+        completion_status: completionFilter !== 'all' ? completionFilter : undefined,
+        sort_by: sortBy || undefined,
+        sort_order: sortBy ? sortOrder : undefined,
       }),
   });
 
@@ -205,14 +237,13 @@ const EmployeeList = () => {
             placeholder="Search by name, phone, ID..."
             value={search}
             onChange={(event) => {
-              setSearch(event.target.value);
-              setPage(1);
+              setFilters({ search: event.target.value, page: '1' });
             }}
             className="pl-9"
             data-testid="input-search-employees"
           />
         </div>
-        <Select value={statusFilter} onValueChange={(value) => { setStatusFilter(value); setPage(1); }}>
+        <Select value={statusFilter} onValueChange={(value) => setFilters({ status: value, page: '1' })}>
           <SelectTrigger className="w-full sm:w-[160px]" data-testid="select-status-filter">
             <SelectValue placeholder="All Statuses" />
           </SelectTrigger>
@@ -227,7 +258,7 @@ const EmployeeList = () => {
             <SelectItem value="absconded">Absconded</SelectItem>
           </SelectContent>
         </Select>
-        <Select value={availabilityFilter} onValueChange={(value) => { setAvailabilityFilter(value); setPage(1); }}>
+        <Select value={availabilityFilter} onValueChange={(value) => setFilters({ availability: value, page: '1' })}>
           <SelectTrigger className="w-full sm:w-[160px]">
             <SelectValue placeholder="All Availability" />
           </SelectTrigger>
@@ -237,7 +268,7 @@ const EmployeeList = () => {
             <SelectItem value="allocated">Allocated</SelectItem>
           </SelectContent>
         </Select>
-        <Select value={zoneFilter} onValueChange={(value) => { setZoneFilter(value); setRegionFilter('all'); setPage(1); }}>
+        <Select value={zoneFilter} onValueChange={(value) => setFilters({ zone: value, region: 'all', page: '1' })}>
           <SelectTrigger className="w-full sm:w-[160px]">
             <SelectValue placeholder="All Zones" />
           </SelectTrigger>
@@ -246,7 +277,7 @@ const EmployeeList = () => {
             {zones.map((z) => <SelectItem key={z.id} value={z.id}>{z.zone_name}</SelectItem>)}
           </SelectContent>
         </Select>
-        <Select value={regionFilter} onValueChange={(value) => { setRegionFilter(value); setPage(1); }}>
+        <Select value={regionFilter} onValueChange={(value) => setFilters({ region: value, page: '1' })}>
           <SelectTrigger className="w-full sm:w-[160px]">
             <SelectValue placeholder="All Regions" />
           </SelectTrigger>
@@ -255,7 +286,7 @@ const EmployeeList = () => {
             {regions.map((r) => <SelectItem key={r.id} value={r.id}>{r.region_name}</SelectItem>)}
           </SelectContent>
         </Select>
-        <Select value={kitFilter} onValueChange={(value) => { setKitFilter(value); setPage(1); }}>
+        <Select value={kitFilter} onValueChange={(value) => setFilters({ kit: value, page: '1' })}>
           <SelectTrigger className="w-full sm:w-[160px]">
             <SelectValue placeholder="Kit Status" />
           </SelectTrigger>
@@ -266,6 +297,22 @@ const EmployeeList = () => {
             <SelectItem value="missing_required">Missing Required</SelectItem>
           </SelectContent>
         </Select>
+        <Select value={completionFilter} onValueChange={(value) => setFilters({ completion: value, page: '1' })}>
+          <SelectTrigger className="w-full sm:w-[180px]" data-testid="select-completion-filter">
+            <SelectValue placeholder="Profile Completion" />
+          </SelectTrigger>
+          <SelectContent>
+            <SelectItem value="all">All Profile Completion</SelectItem>
+            <SelectItem value="complete">Complete (100%)</SelectItem>
+            <SelectItem value="nearly_complete">Nearly Complete (75%+)</SelectItem>
+            <SelectItem value="incomplete">Incomplete (under 75%)</SelectItem>
+          </SelectContent>
+        </Select>
+        {hasActiveFilters && (
+          <Button variant="ghost" onClick={clearFilters} className="text-gray-500">
+            Clear Filters
+          </Button>
+        )}
       </div>
 
       {isLoading ? (
@@ -284,11 +331,11 @@ const EmployeeList = () => {
             <User className="w-12 h-12 text-slate-300 mx-auto mb-4" />
             <h3 className="text-lg font-medium text-slate-900 mb-1">No employees found</h3>
             <p className="text-slate-500 text-sm mb-4">
-              {search || statusFilter !== 'all' || availabilityFilter !== 'all' || zoneFilter !== 'all' || regionFilter !== 'all' || kitFilter !== 'all'
+              {search || statusFilter !== 'all' || availabilityFilter !== 'all' || zoneFilter !== 'all' || regionFilter !== 'all' || kitFilter !== 'all' || completionFilter !== 'all'
                 ? 'Try adjusting your search or filters'
                 : 'Get started by adding your first employee'}
             </p>
-            {!search && statusFilter === 'all' && availabilityFilter === 'all' && zoneFilter === 'all' && regionFilter === 'all' && kitFilter === 'all' && (
+            {!search && statusFilter === 'all' && availabilityFilter === 'all' && zoneFilter === 'all' && regionFilter === 'all' && kitFilter === 'all' && completionFilter === 'all' && (
               <Link to="/employees/new">
                 <Button className="bg-[#0F172A] hover:bg-slate-800">
                   <Plus className="w-4 h-4 mr-2" />
@@ -312,6 +359,18 @@ const EmployeeList = () => {
                   <TableHead className="font-semibold">Availability</TableHead>
                   <TableHead className="font-semibold">Status</TableHead>
                   <TableHead className="font-semibold">Kit</TableHead>
+                  <TableHead
+                    className="font-semibold cursor-pointer select-none"
+                    onClick={toggleCompletionSort}
+                    data-testid="th-sort-completion"
+                  >
+                    <span className="inline-flex items-center gap-1">
+                      Profile
+                      {sortBy === 'completion_percent'
+                        ? (sortOrder === 'asc' ? <ArrowUp className="w-3.5 h-3.5" /> : <ArrowDown className="w-3.5 h-3.5" />)
+                        : <ArrowUpDown className="w-3.5 h-3.5 text-slate-300" />}
+                    </span>
+                  </TableHead>
                 </TableRow>
               </TableHeader>
               <TableBody>
@@ -364,6 +423,9 @@ const EmployeeList = () => {
                         {employee.kit_score || '—'}
                       </Badge>
                     </TableCell>
+                    <TableCell>
+                      <ProfileCompletionCell percent={employee.completion_percent} />
+                    </TableCell>
                   </TableRow>
                 ))}
               </TableBody>
@@ -403,9 +465,12 @@ const EmployeeList = () => {
                               </span>
                             )}
                           </div>
-                          <Badge variant="outline" className={kitScoreColor(employee.kit_score, employee.kit_complete)}>
-                            Kit: {employee.kit_score || '—'}
-                          </Badge>
+                          <div className="flex items-center gap-2 flex-wrap">
+                            <Badge variant="outline" className={kitScoreColor(employee.kit_score, employee.kit_complete)}>
+                              Kit: {employee.kit_score || '—'}
+                            </Badge>
+                            <ProfileCompletionCell percent={employee.completion_percent} />
+                          </div>
                         </div>
                       </div>
                     </div>
@@ -421,11 +486,11 @@ const EmployeeList = () => {
                 Showing {(page - 1) * pageSize + 1} to {Math.min(page * pageSize, total)} of {total} employees
               </p>
               <div className="flex items-center gap-2">
-                <Button variant="outline" size="sm" onClick={() => setPage((value) => value - 1)} disabled={page <= 1} data-testid="btn-prev-page">
+                <Button variant="outline" size="sm" onClick={() => setFilter('page', String(page - 1))} disabled={page <= 1} data-testid="btn-prev-page">
                   <ChevronLeft className="w-4 h-4" />
                 </Button>
                 <span className="text-sm text-slate-600 min-w-[100px] text-center">Page {page} of {totalPages}</span>
-                <Button variant="outline" size="sm" onClick={() => setPage((value) => value + 1)} disabled={page >= totalPages} data-testid="btn-next-page">
+                <Button variant="outline" size="sm" onClick={() => setFilter('page', String(page + 1))} disabled={page >= totalPages} data-testid="btn-next-page">
                   <ChevronRight className="w-4 h-4" />
                 </Button>
               </div>

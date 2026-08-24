@@ -1,4 +1,3 @@
-import { useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
 import { Button } from '../components/ui/button';
@@ -10,17 +9,21 @@ import { Card, CardContent } from '../components/ui/card';
 import { Plus, Search, MapPin, Loader2, Users, Globe } from 'lucide-react';
 import regionService from '@/services/regionService';
 import zoneService from '@/services/zoneService';
+import { useFilterState } from '@/hooks/useFilterState';
 
 const statusColors = {
   active: 'bg-emerald-100 text-emerald-700 border-emerald-200',
   inactive: 'bg-slate-100 text-slate-700 border-slate-200',
 };
 
+const FILTER_DEFAULTS = { search: '', zone_id: 'all', status: 'all' };
+
 const RegionList = () => {
   const navigate = useNavigate();
-  const [search, setSearch] = useState('');
-  const [zoneFilter, setZoneFilter] = useState('all');
-  const [statusFilter, setStatusFilter] = useState('all');
+  const { filters, setFilters, clearFilters, hasActiveFilters } = useFilterState(FILTER_DEFAULTS);
+  const search = filters.search;
+  const zoneFilter = filters.zone_id;
+  const statusFilter = filters.status;
 
   const zonesQuery = useQuery({
     queryKey: ['zones', 'filter'],
@@ -61,11 +64,11 @@ const RegionList = () => {
           <Input
             placeholder="Search regions..."
             value={search}
-            onChange={(e) => setSearch(e.target.value)}
+            onChange={(e) => setFilters({ search: e.target.value })}
             className="pl-9"
           />
         </div>
-        <Select value={zoneFilter} onValueChange={setZoneFilter}>
+        <Select value={zoneFilter} onValueChange={(value) => setFilters({ zone_id: value })}>
           <SelectTrigger className="w-full sm:w-[180px]">
             <SelectValue placeholder="All Zones" />
           </SelectTrigger>
@@ -74,7 +77,7 @@ const RegionList = () => {
             {zones.map((z) => <SelectItem key={z.id} value={z.id}>{z.zone_name}</SelectItem>)}
           </SelectContent>
         </Select>
-        <Select value={statusFilter} onValueChange={setStatusFilter}>
+        <Select value={statusFilter} onValueChange={(value) => setFilters({ status: value })}>
           <SelectTrigger className="w-full sm:w-[160px]">
             <SelectValue placeholder="All Statuses" />
           </SelectTrigger>
@@ -84,6 +87,11 @@ const RegionList = () => {
             <SelectItem value="inactive">Inactive</SelectItem>
           </SelectContent>
         </Select>
+        {hasActiveFilters && (
+          <Button variant="ghost" onClick={clearFilters} className="text-gray-500">
+            Clear Filters
+          </Button>
+        )}
       </div>
 
       {regionsQuery.isLoading ? (

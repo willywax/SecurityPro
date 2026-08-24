@@ -1,4 +1,3 @@
-import { useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
 import { Button } from '../components/ui/button';
@@ -12,20 +11,31 @@ import clientService from '@/services/clientService';
 import siteService from '@/services/siteService';
 import regionService from '@/services/regionService';
 import zoneService from '@/services/zoneService';
+import { useFilterState } from '@/hooks/useFilterState';
 
 const statusColors = {
   active: 'bg-emerald-100 text-emerald-700 border-emerald-200',
   inactive: 'bg-slate-100 text-slate-700 border-slate-200',
 };
 
+const FILTER_DEFAULTS = {
+  search: '',
+  status: 'all',
+  region_id: 'all',
+  zone_id: 'all',
+  client_id: 'all',
+  page: '1',
+};
+
 const SiteList = () => {
   const navigate = useNavigate();
-  const [search, setSearch] = useState('');
-  const [clientFilter, setClientFilter] = useState('all');
-  const [statusFilter, setStatusFilter] = useState('all');
-  const [zoneFilter, setZoneFilter] = useState('all');
-  const [regionFilter, setRegionFilter] = useState('all');
-  const [page, setPage] = useState(1);
+  const { filters, setFilters, setFilter, clearFilters, hasActiveFilters } = useFilterState(FILTER_DEFAULTS);
+  const search = filters.search;
+  const clientFilter = filters.client_id;
+  const statusFilter = filters.status;
+  const zoneFilter = filters.zone_id;
+  const regionFilter = filters.region_id;
+  const page = Number(filters.page);
   const pageSize = 10;
 
   const clientsQuery = useQuery({ queryKey: ['clients', 'filter'], queryFn: () => clientService.getAll({ page: 1, page_size: 100 }) });
@@ -60,16 +70,16 @@ const SiteList = () => {
       <div className="flex flex-col sm:flex-row gap-3 flex-wrap">
         <div className="relative flex-1 min-w-[200px] max-w-md">
           <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-slate-400" />
-          <Input value={search} onChange={(event) => { setSearch(event.target.value); setPage(1); }} className="pl-9" placeholder="Search by name, region, district..." />
+          <Input value={search} onChange={(event) => setFilters({ search: event.target.value, page: '1' })} className="pl-9" placeholder="Search by name, region, district..." />
         </div>
-        <Select value={clientFilter} onValueChange={(value) => { setClientFilter(value); setPage(1); }}>
+        <Select value={clientFilter} onValueChange={(value) => setFilters({ client_id: value, page: '1' })}>
           <SelectTrigger className="w-full sm:w-[200px]"><SelectValue placeholder="All Clients" /></SelectTrigger>
           <SelectContent>
             <SelectItem value="all">All Clients</SelectItem>
             {clients.map((client) => <SelectItem key={client.id} value={client.id}>{client.client_name}</SelectItem>)}
           </SelectContent>
         </Select>
-        <Select value={statusFilter} onValueChange={(value) => { setStatusFilter(value); setPage(1); }}>
+        <Select value={statusFilter} onValueChange={(value) => setFilters({ status: value, page: '1' })}>
           <SelectTrigger className="w-full sm:w-[180px]"><SelectValue placeholder="All Statuses" /></SelectTrigger>
           <SelectContent>
             <SelectItem value="all">All Statuses</SelectItem>
@@ -77,20 +87,25 @@ const SiteList = () => {
             <SelectItem value="inactive">Inactive</SelectItem>
           </SelectContent>
         </Select>
-        <Select value={zoneFilter} onValueChange={(value) => { setZoneFilter(value); setRegionFilter('all'); setPage(1); }}>
+        <Select value={zoneFilter} onValueChange={(value) => setFilters({ zone_id: value, region_id: 'all', page: '1' })}>
           <SelectTrigger className="w-full sm:w-[160px]"><SelectValue placeholder="All Zones" /></SelectTrigger>
           <SelectContent>
             <SelectItem value="all">All Zones</SelectItem>
             {zones.map((z) => <SelectItem key={z.id} value={z.id}>{z.zone_name}</SelectItem>)}
           </SelectContent>
         </Select>
-        <Select value={regionFilter} onValueChange={(value) => { setRegionFilter(value); setPage(1); }}>
+        <Select value={regionFilter} onValueChange={(value) => setFilters({ region_id: value, page: '1' })}>
           <SelectTrigger className="w-full sm:w-[160px]"><SelectValue placeholder="All Regions" /></SelectTrigger>
           <SelectContent>
             <SelectItem value="all">All Regions</SelectItem>
             {regions.map((r) => <SelectItem key={r.id} value={r.id}>{r.region_name}</SelectItem>)}
           </SelectContent>
         </Select>
+        {hasActiveFilters && (
+          <Button variant="ghost" onClick={clearFilters} className="text-gray-500">
+            Clear Filters
+          </Button>
+        )}
       </div>
 
       {sitesQuery.isLoading ? (
@@ -139,9 +154,9 @@ const SiteList = () => {
             <div className="flex items-center justify-between">
               <p className="text-sm text-slate-500">Showing {(page - 1) * pageSize + 1} to {Math.min(page * pageSize, total)} of {total} sites</p>
               <div className="flex items-center gap-2">
-                <Button variant="outline" size="sm" onClick={() => setPage((value) => value - 1)} disabled={page <= 1}><ChevronLeft className="w-4 h-4" /></Button>
+                <Button variant="outline" size="sm" onClick={() => setFilter('page', String(page - 1))} disabled={page <= 1}><ChevronLeft className="w-4 h-4" /></Button>
                 <span className="text-sm text-slate-600 min-w-[100px] text-center">Page {page} of {totalPages}</span>
-                <Button variant="outline" size="sm" onClick={() => setPage((value) => value + 1)} disabled={page >= totalPages}><ChevronRight className="w-4 h-4" /></Button>
+                <Button variant="outline" size="sm" onClick={() => setFilter('page', String(page + 1))} disabled={page >= totalPages}><ChevronRight className="w-4 h-4" /></Button>
               </div>
             </div>
           )}

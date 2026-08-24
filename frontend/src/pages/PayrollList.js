@@ -1,4 +1,3 @@
-import { useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
 import { Button } from '../components/ui/button';
@@ -11,6 +10,7 @@ import { Plus, ChevronLeft, ChevronRight, DollarSign, Loader2 } from 'lucide-rea
 import payrollService from '@/services/payrollService';
 import zoneService from '@/services/zoneService';
 import { formatTZS } from '@/utils/currency';
+import { useFilterState } from '@/hooks/useFilterState';
 
 const statusConfig = {
   draft: { label: 'Draft', badge: 'bg-slate-100 text-slate-700 border-slate-200' },
@@ -24,12 +24,15 @@ const fmtMonth = (ym) => {
   return new Date(y, m - 1).toLocaleString('default', { month: 'long', year: 'numeric' });
 };
 
+const FILTER_DEFAULTS = { month: '', status: 'all', zone_id: 'all', page: '1' };
+
 const PayrollList = () => {
   const navigate = useNavigate();
-  const [monthFilter, setMonthFilter] = useState('');
-  const [statusFilter, setStatusFilter] = useState('all');
-  const [zoneFilter, setZoneFilter] = useState('all');
-  const [page, setPage] = useState(1);
+  const { filters, setFilters, setFilter, clearFilters, hasActiveFilters } = useFilterState(FILTER_DEFAULTS);
+  const monthFilter = filters.month;
+  const statusFilter = filters.status;
+  const zoneFilter = filters.zone_id;
+  const page = Number(filters.page);
   const pageSize = 25;
 
   const zonesQuery = useQuery({ queryKey: ['zones', 'payroll-filter'], queryFn: () => zoneService.getAll() });
@@ -55,18 +58,23 @@ const PayrollList = () => {
       </div>
 
       <div className="flex flex-col sm:flex-row gap-3 flex-wrap">
-        <Input type="month" value={monthFilter} onChange={(event) => { setMonthFilter(event.target.value); setPage(1); }} className="w-full sm:w-[180px]" />
-        <Select value={statusFilter} onValueChange={(value) => { setStatusFilter(value); setPage(1); }}>
+        <Input type="month" value={monthFilter} onChange={(event) => setFilters({ month: event.target.value, page: '1' })} className="w-full sm:w-[180px]" />
+        <Select value={statusFilter} onValueChange={(value) => setFilters({ status: value, page: '1' })}>
           <SelectTrigger className="w-full sm:w-[160px]"><SelectValue placeholder="All Statuses" /></SelectTrigger>
           <SelectContent><SelectItem value="all">All Statuses</SelectItem>{Object.entries(statusConfig).map(([value, config]) => <SelectItem key={value} value={value}>{config.label}</SelectItem>)}</SelectContent>
         </Select>
-        <Select value={zoneFilter} onValueChange={(value) => { setZoneFilter(value); setPage(1); }}>
+        <Select value={zoneFilter} onValueChange={(value) => setFilters({ zone_id: value, page: '1' })}>
           <SelectTrigger className="w-full sm:w-[160px]"><SelectValue placeholder="All Zones" /></SelectTrigger>
           <SelectContent>
             <SelectItem value="all">All Zones</SelectItem>
             {zones.map((z) => <SelectItem key={z.id} value={z.id}>{z.zone_name}</SelectItem>)}
           </SelectContent>
         </Select>
+        {hasActiveFilters && (
+          <Button variant="ghost" onClick={clearFilters} className="text-gray-500">
+            Clear Filters
+          </Button>
+        )}
       </div>
 
       {payrollsQuery.isLoading ? (
@@ -98,9 +106,9 @@ const PayrollList = () => {
             <div className="flex items-center justify-between">
               <p className="text-sm text-slate-500">Showing {(page - 1) * pageSize + 1} to {Math.min(page * pageSize, total)} of {total} records</p>
               <div className="flex items-center gap-2">
-                <Button variant="outline" size="sm" onClick={() => setPage((value) => value - 1)} disabled={page <= 1}><ChevronLeft className="w-4 h-4" /></Button>
+                <Button variant="outline" size="sm" onClick={() => setFilter('page', String(page - 1))} disabled={page <= 1}><ChevronLeft className="w-4 h-4" /></Button>
                 <span className="text-sm text-slate-600 min-w-[100px] text-center">Page {page} of {totalPages}</span>
-                <Button variant="outline" size="sm" onClick={() => setPage((value) => value + 1)} disabled={page >= totalPages}><ChevronRight className="w-4 h-4" /></Button>
+                <Button variant="outline" size="sm" onClick={() => setFilter('page', String(page + 1))} disabled={page >= totalPages}><ChevronRight className="w-4 h-4" /></Button>
               </div>
             </div>
           )}

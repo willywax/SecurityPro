@@ -9,6 +9,9 @@ import { Badge } from '../components/ui/badge';
 import { Loader2, PackageCheck, AlertTriangle, RotateCcw, X } from 'lucide-react';
 import issuanceService from '@/services/issuanceService';
 import { toast } from 'sonner';
+import { useFilterState } from '@/hooks/useFilterState';
+
+const FILTER_DEFAULTS = { status: 'active', issued_to_type: 'all', page: '1' };
 
 const statusColors = {
   active: 'bg-blue-100 text-blue-700',
@@ -31,9 +34,10 @@ const Modal = ({ title, children, onClose }) => (
 
 const IssuancesPage = () => {
   const queryClient = useQueryClient();
-  const [statusFilter, setStatusFilter] = useState('active');
-  const [typeFilter, setTypeFilter] = useState('all');
-  const [page, setPage] = useState(1);
+  const { filters, setFilters, setFilter, clearFilters, hasActiveFilters } = useFilterState(FILTER_DEFAULTS);
+  const statusFilter = filters.status;
+  const typeFilter = filters.issued_to_type;
+  const page = Number(filters.page);
   const [returning, setReturning] = useState(null);
   const [returnForm, setReturnForm] = useState({ quantity_returned: '', return_condition: 'good', actual_return_date: new Date().toISOString().split('T')[0], notes: '' });
   const [returnErrors, setReturnErrors] = useState({});
@@ -109,7 +113,7 @@ const IssuancesPage = () => {
       </div>
 
       <div className="flex flex-col sm:flex-row gap-3">
-        <Select value={statusFilter} onValueChange={value => { setStatusFilter(value); setPage(1); }}>
+        <Select value={statusFilter} onValueChange={value => setFilters({ status: value, page: '1' })}>
           <SelectTrigger className="w-full sm:w-[200px]"><SelectValue placeholder="Status" /></SelectTrigger>
           <SelectContent>
             <SelectItem value="all">All Statuses</SelectItem>
@@ -119,7 +123,7 @@ const IssuancesPage = () => {
             <SelectItem value="lost">Lost</SelectItem>
           </SelectContent>
         </Select>
-        <Select value={typeFilter} onValueChange={value => { setTypeFilter(value); setPage(1); }}>
+        <Select value={typeFilter} onValueChange={value => setFilters({ issued_to_type: value, page: '1' })}>
           <SelectTrigger className="w-full sm:w-[180px]"><SelectValue placeholder="Recipient Type" /></SelectTrigger>
           <SelectContent>
             <SelectItem value="all">All Recipients</SelectItem>
@@ -127,6 +131,11 @@ const IssuancesPage = () => {
             <SelectItem value="site">Site</SelectItem>
           </SelectContent>
         </Select>
+        {hasActiveFilters && (
+          <Button variant="ghost" onClick={clearFilters} className="text-gray-500">
+            Clear Filters
+          </Button>
+        )}
       </div>
 
       {isLoading ? (
@@ -200,7 +209,7 @@ const IssuancesPage = () => {
             <Button
               variant="outline"
               size="sm"
-              onClick={() => setPage(current => Math.max(1, current - 1))}
+              onClick={() => setFilter('page', String(Math.max(1, page - 1)))}
               disabled={page <= 1 || isFetching}
             >
               Previous
@@ -211,7 +220,7 @@ const IssuancesPage = () => {
             <Button
               variant="outline"
               size="sm"
-              onClick={() => setPage(current => Math.min(totalPages, current + 1))}
+              onClick={() => setFilter('page', String(Math.min(totalPages, page + 1)))}
               disabled={page >= totalPages || isFetching}
             >
               Next

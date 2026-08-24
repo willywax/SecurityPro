@@ -1,4 +1,3 @@
-import { useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
 import { Card, CardContent } from '../components/ui/card';
@@ -16,6 +15,7 @@ import dailyLogService from '@/services/dailyLogService';
 import zoneService from '@/services/zoneService';
 import siteService from '@/services/siteService';
 import { useZoneScope } from '@/hooks/useZoneScope';
+import { useFilterState } from '@/hooks/useFilterState';
 
 const LOG_STATUS = {
   complete: { label: 'Complete', className: 'bg-emerald-100 text-emerald-700 border-emerald-200' },
@@ -50,15 +50,18 @@ const formatTime = (dt) => {
   return new Date(dt).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' });
 };
 
+const FILTER_DEFAULTS = { zone_id: 'all', site_id: 'all', date_from: '', date_to: '', log_status: 'all' };
+
 const DailyLogsPage = () => {
   const navigate = useNavigate();
   const { isFullAccess } = useZoneScope();
+  const { filters, setFilters, clearFilters, hasActiveFilters } = useFilterState(FILTER_DEFAULTS);
 
-  const [zoneFilter, setZoneFilter] = useState('all');
-  const [siteFilter, setSiteFilter] = useState('all');
-  const [dateFrom, setDateFrom] = useState('');
-  const [dateTo, setDateTo] = useState('');
-  const [logStatus, setLogStatus] = useState('all');
+  const zoneFilter = filters.zone_id;
+  const siteFilter = filters.site_id;
+  const dateFrom = filters.date_from;
+  const dateTo = filters.date_to;
+  const logStatus = filters.log_status;
 
   const zonesQuery = useQuery({
     queryKey: ['zones', 'filter'],
@@ -113,12 +116,12 @@ const DailyLogsPage = () => {
 
       {/* Filters */}
       <div className="flex flex-wrap gap-3">
-        <Select value={logStatus} onValueChange={setLogStatus}>
+        <Select value={logStatus} onValueChange={(value) => setFilters({ log_status: value })}>
           <SelectTrigger className="w-[170px]"><SelectValue /></SelectTrigger>
           <SelectContent><SelectItem value="all">All statuses</SelectItem><SelectItem value="complete">Complete</SelectItem><SelectItem value="incomplete">Incomplete</SelectItem><SelectItem value="pending">Pending</SelectItem></SelectContent>
         </Select>
         {isFullAccess && (
-          <Select value={zoneFilter} onValueChange={(v) => { setZoneFilter(v); setSiteFilter('all'); }}>
+          <Select value={zoneFilter} onValueChange={(v) => setFilters({ zone_id: v, site_id: 'all' })}>
             <SelectTrigger className="w-[160px]">
               <SelectValue placeholder="All Zones" />
             </SelectTrigger>
@@ -131,7 +134,7 @@ const DailyLogsPage = () => {
           </Select>
         )}
 
-        <Select value={siteFilter} onValueChange={setSiteFilter}>
+        <Select value={siteFilter} onValueChange={(value) => setFilters({ site_id: value })}>
           <SelectTrigger className="w-[180px]">
             <SelectValue placeholder="All Sites" />
           </SelectTrigger>
@@ -147,7 +150,7 @@ const DailyLogsPage = () => {
           <input
             type="date"
             value={dateFrom}
-            onChange={e => setDateFrom(e.target.value)}
+            onChange={e => setFilters({ date_from: e.target.value })}
             className="h-9 px-3 text-sm border border-slate-200 rounded-md focus:outline-none focus:ring-2 focus:ring-slate-400"
             placeholder="From"
           />
@@ -155,19 +158,15 @@ const DailyLogsPage = () => {
           <input
             type="date"
             value={dateTo}
-            onChange={e => setDateTo(e.target.value)}
+            onChange={e => setFilters({ date_to: e.target.value })}
             className="h-9 px-3 text-sm border border-slate-200 rounded-md focus:outline-none focus:ring-2 focus:ring-slate-400"
             placeholder="To"
           />
         </div>
 
-        {(dateFrom || dateTo || zoneFilter !== 'all' || siteFilter !== 'all') && (
-          <Button
-            variant="ghost"
-            size="sm"
-            onClick={() => { setDateFrom(''); setDateTo(''); setZoneFilter('all'); setSiteFilter('all'); }}
-          >
-            Clear
+        {hasActiveFilters && (
+          <Button variant="ghost" onClick={clearFilters} className="text-gray-500">
+            Clear Filters
           </Button>
         )}
       </div>

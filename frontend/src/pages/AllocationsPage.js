@@ -1,4 +1,3 @@
-import { useState } from 'react';
 import { Link } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
 import { Card, CardContent, CardHeader, CardTitle } from '../components/ui/card';
@@ -14,9 +13,13 @@ import {
 import { Users, MapPin, Loader2, Building2 } from 'lucide-react';
 import allocationService from '@/services/allocationService';
 import zoneService from '@/services/zoneService';
+import { useFilterState } from '@/hooks/useFilterState';
+
+const FILTER_DEFAULTS = { zone_id: 'all' };
 
 const AllocationsPage = () => {
-  const [zoneFilter, setZoneFilter] = useState('all');
+  const { filters, setFilters, hasActiveFilters, clearFilters } = useFilterState(FILTER_DEFAULTS);
+  const zoneFilter = filters.zone_id;
 
   const zonesQuery = useQuery({
     queryKey: ['zones', 'filter'],
@@ -53,17 +56,24 @@ const AllocationsPage = () => {
           <h1 className="text-2xl font-bold tracking-tight text-slate-900">Guard Allocations</h1>
           <p className="text-slate-500 text-sm mt-1">Overview of guard deployment across sites</p>
         </div>
-        <Select value={zoneFilter} onValueChange={setZoneFilter}>
-          <SelectTrigger className="w-full sm:w-[200px]">
-            <SelectValue placeholder="Select Zone" />
-          </SelectTrigger>
-          <SelectContent>
-            <SelectItem value="all">All Zones</SelectItem>
-            {zones.map((z) => (
-              <SelectItem key={z.id} value={z.id}>{z.zone_name}</SelectItem>
-            ))}
-          </SelectContent>
-        </Select>
+        <div className="flex items-center gap-2">
+          <Select value={zoneFilter} onValueChange={(value) => setFilters({ zone_id: value })}>
+            <SelectTrigger className="w-full sm:w-[200px]">
+              <SelectValue placeholder="Select Zone" />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value="all">All Zones</SelectItem>
+              {zones.map((z) => (
+                <SelectItem key={z.id} value={z.id}>{z.zone_name}</SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+          {hasActiveFilters && (
+            <Button variant="ghost" onClick={clearFilters} className="text-gray-500">
+              Clear Filters
+            </Button>
+          )}
+        </div>
       </div>
 
       {/* Summary row */}

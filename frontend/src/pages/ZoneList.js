@@ -1,4 +1,3 @@
-import { useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
 import { Button } from '../components/ui/button';
@@ -9,16 +8,20 @@ import { Badge } from '../components/ui/badge';
 import { Card, CardContent } from '../components/ui/card';
 import { Plus, Search, Globe, Loader2, Users, MapPin } from 'lucide-react';
 import zoneService from '@/services/zoneService';
+import { useFilterState } from '@/hooks/useFilterState';
 
 const statusColors = {
   active: 'bg-emerald-100 text-emerald-700 border-emerald-200',
   inactive: 'bg-slate-100 text-slate-700 border-slate-200',
 };
 
+const FILTER_DEFAULTS = { search: '', status: 'all' };
+
 const ZoneList = () => {
   const navigate = useNavigate();
-  const [search, setSearch] = useState('');
-  const [statusFilter, setStatusFilter] = useState('all');
+  const { filters, setFilters, clearFilters, hasActiveFilters } = useFilterState(FILTER_DEFAULTS);
+  const search = filters.search;
+  const statusFilter = filters.status;
 
   const zonesQuery = useQuery({
     queryKey: ['zones', { statusFilter }],
@@ -50,11 +53,11 @@ const ZoneList = () => {
           <Input
             placeholder="Search zones..."
             value={search}
-            onChange={(e) => setSearch(e.target.value)}
+            onChange={(e) => setFilters({ search: e.target.value })}
             className="pl-9"
           />
         </div>
-        <Select value={statusFilter} onValueChange={setStatusFilter}>
+        <Select value={statusFilter} onValueChange={(value) => setFilters({ status: value })}>
           <SelectTrigger className="w-full sm:w-[160px]">
             <SelectValue placeholder="All Statuses" />
           </SelectTrigger>
@@ -64,6 +67,11 @@ const ZoneList = () => {
             <SelectItem value="inactive">Inactive</SelectItem>
           </SelectContent>
         </Select>
+        {hasActiveFilters && (
+          <Button variant="ghost" onClick={clearFilters} className="text-gray-500">
+            Clear Filters
+          </Button>
+        )}
       </div>
 
       {zonesQuery.isLoading ? (

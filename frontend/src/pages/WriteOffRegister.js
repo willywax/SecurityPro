@@ -1,4 +1,3 @@
-import { useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { Card, CardContent } from '../components/ui/card';
 import { Button } from '../components/ui/button';
@@ -8,6 +7,7 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '.
 import { Badge } from '../components/ui/badge';
 import { Loader2, TrendingDown } from 'lucide-react';
 import writeOffService from '@/services/writeOffService';
+import { useFilterState } from '@/hooks/useFilterState';
 
 const reasonColors = {
   damaged: 'bg-orange-100 text-orange-700',
@@ -17,10 +17,13 @@ const reasonColors = {
   other: 'bg-purple-100 text-purple-700',
 };
 
+const FILTER_DEFAULTS = { reason: 'all', date_from: '', date_to: '' };
+
 const WriteOffRegister = () => {
-  const [reasonFilter, setReasonFilter] = useState('all');
-  const [dateFrom, setDateFrom] = useState('');
-  const [dateTo, setDateTo] = useState('');
+  const { filters, setFilters, clearFilters, hasActiveFilters } = useFilterState(FILTER_DEFAULTS);
+  const reasonFilter = filters.reason;
+  const dateFrom = filters.date_from;
+  const dateTo = filters.date_to;
 
   const { data, isLoading, isError } = useQuery({
     queryKey: ['write-offs', { reasonFilter, dateFrom, dateTo }],
@@ -49,7 +52,7 @@ const WriteOffRegister = () => {
 
       {/* Filters */}
       <div className="flex flex-col sm:flex-row gap-3">
-        <Select value={reasonFilter} onValueChange={setReasonFilter}>
+        <Select value={reasonFilter} onValueChange={(value) => setFilters({ reason: value })}>
           <SelectTrigger className="w-full sm:w-[180px]"><SelectValue placeholder="All Reasons" /></SelectTrigger>
           <SelectContent>
             <SelectItem value="all">All Reasons</SelectItem>
@@ -59,11 +62,13 @@ const WriteOffRegister = () => {
           </SelectContent>
         </Select>
         <div className="flex items-center gap-2">
-          <Input type="date" value={dateFrom} onChange={e => setDateFrom(e.target.value)} className="w-40" placeholder="From" />
+          <Input type="date" value={dateFrom} onChange={e => setFilters({ date_from: e.target.value })} className="w-40" placeholder="From" />
           <span className="text-slate-400 text-sm">—</span>
-          <Input type="date" value={dateTo} onChange={e => setDateTo(e.target.value)} className="w-40" placeholder="To" />
-          {(dateFrom || dateTo) && (
-            <Button variant="ghost" size="sm" onClick={() => { setDateFrom(''); setDateTo(''); }}>Clear</Button>
+          <Input type="date" value={dateTo} onChange={e => setFilters({ date_to: e.target.value })} className="w-40" placeholder="To" />
+          {hasActiveFilters && (
+            <Button variant="ghost" onClick={clearFilters} className="text-gray-500">
+              Clear Filters
+            </Button>
           )}
         </div>
       </div>

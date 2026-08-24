@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
-import { Link, useNavigate, useSearchParams } from 'react-router-dom';
+import { Link, useNavigate } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
+import { useFilterState } from '@/hooks/useFilterState';
 import { Button } from '../components/ui/button';
 import { Input } from '../components/ui/input';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '../components/ui/select';
@@ -16,27 +17,21 @@ const statusColors = {
   prospect: 'bg-blue-100 text-blue-700 border-blue-200',
 };
 
+const FILTER_DEFAULTS = { search: '', status: 'all', page: '1' };
+
 const ClientList = () => {
   const navigate = useNavigate();
-  const [searchParams, setSearchParams] = useSearchParams();
-  const [search, setSearch] = useState(searchParams.get('search') || '');
+  const { filters, setFilters, setFilter, clearFilters, hasActiveFilters } = useFilterState(FILTER_DEFAULTS);
+  const search = filters.search;
+  const statusFilter = filters.status;
+  const page = Number(filters.page);
   const [debouncedSearch, setDebouncedSearch] = useState(search);
-  const [statusFilter, setStatusFilter] = useState(searchParams.get('status') || 'all');
-  const [page, setPage] = useState(Number(searchParams.get('page') || 1));
   const pageSize = 10;
 
   useEffect(() => {
     const timer = window.setTimeout(() => setDebouncedSearch(search), 300);
     return () => window.clearTimeout(timer);
   }, [search]);
-
-  useEffect(() => {
-    const params = new URLSearchParams();
-    if (search) params.set('search', search);
-    if (statusFilter !== 'all') params.set('status', statusFilter);
-    if (page > 1) params.set('page', String(page));
-    setSearchParams(params);
-  }, [page, search, setSearchParams, statusFilter]);
 
   const { data, isLoading, isError, error } = useQuery({
     queryKey: ['clients', { page, pageSize, search: debouncedSearch, statusFilter }],
@@ -60,9 +55,9 @@ const ClientList = () => {
       <div className="flex flex-col sm:flex-row gap-3">
         <div className="relative flex-1 max-w-md">
           <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-slate-400" />
-          <Input value={search} onChange={(event) => { setSearch(event.target.value); setPage(1); }} className="pl-9" placeholder="Search by name or ID" />
+          <Input value={search} onChange={(event) => setFilters({ search: event.target.value, page: '1' })} className="pl-9" placeholder="Search by name or ID" />
         </div>
-        <Select value={statusFilter} onValueChange={(value) => { setStatusFilter(value); setPage(1); }}>
+        <Select value={statusFilter} onValueChange={(value) => setFilters({ status: value, page: '1' })}>
           <SelectTrigger className="w-full sm:w-[180px]"><SelectValue placeholder="All Statuses" /></SelectTrigger>
           <SelectContent>
             <SelectItem value="all">All Statuses</SelectItem>
@@ -71,6 +66,11 @@ const ClientList = () => {
             <SelectItem value="prospect">Prospect</SelectItem>
           </SelectContent>
         </Select>
+        {hasActiveFilters && (
+          <Button variant="ghost" onClick={clearFilters} className="text-gray-500">
+            Clear Filters
+          </Button>
+        )}
       </div>
 
       {isLoading ? (
@@ -112,9 +112,9 @@ const ClientList = () => {
             <div className="flex items-center justify-between">
               <p className="text-sm text-slate-500">Showing {(page - 1) * pageSize + 1} to {Math.min(page * pageSize, total)} of {total} clients</p>
               <div className="flex items-center gap-2">
-                <Button variant="outline" size="sm" onClick={() => setPage((value) => value - 1)} disabled={page <= 1}><ChevronLeft className="w-4 h-4" /></Button>
+                <Button variant="outline" size="sm" onClick={() => setFilter('page', String(page - 1))} disabled={page <= 1}><ChevronLeft className="w-4 h-4" /></Button>
                 <span className="text-sm text-slate-600 min-w-[100px] text-center">Page {page} of {totalPages}</span>
-                <Button variant="outline" size="sm" onClick={() => setPage((value) => value + 1)} disabled={page >= totalPages}><ChevronRight className="w-4 h-4" /></Button>
+                <Button variant="outline" size="sm" onClick={() => setFilter('page', String(page + 1))} disabled={page >= totalPages}><ChevronRight className="w-4 h-4" /></Button>
               </div>
             </div>
           )}
