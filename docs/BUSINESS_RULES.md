@@ -1,0 +1,368 @@
+---
+last_updated: 2026-09-29
+generated_by: codebase analysis
+status: auto-generated — keep in sync when making changes
+---
+
+# Business Logic Reference
+
+This documents rules **as implemented in code** (with file references). Where a commonly assumed rule
+is *not* enforced, it says so explicitly — do not assume a rule exists just because it is listed in
+`memory/PRD.md` or in a ticket.
+
+## Core Rules
+
+1. **Tenant isolation** — every record carries `org_id`; every query must filter by the `org_id` claim in
+   the JWT. There is no DB-level enforcement (no FK, no RLS). (`models/base.py`, all routers)
+2. **Roles** — `admin`, `director`, `hr` are *full-access* roles; `zone_manager` is *zone-scoped*.
+   Legacy roles `manager`, `supervisor`, `guard`, `viewer` exist in the enum; the UI cannot assign them.
+   (`models/enums.py`, `frontend/src/constants/userRoles.js`)
+3. **Zone managers are scoped to their assigned zones** — scope = active rows in `user_zone_assignments`
+   for the user (`middleware/zone_scope.py`). Applied to: employee list, employees-for-issuance, client
+   list (clients with ≥1 site in scope), site list, zone list, daily logs (all endpoints), allocate /
+   deallocate / transfer, employee report, asset issuance to employees, ZM dashboard.
+   **Not applied** to detail endpoints (`GET /employees/{id}`, `/sites/{id}`, `/clients/{id}`, `/zones/{id}`,
+   `/regions/*`), allocation read endpoints, contracts, payroll, invoices, inventory, reports/contract-expiry.
+   A zone manager with zero assigned zones sees nothing in scoped lists.
+4. **Geography**: Zone → Region → (Sites, Employees). A site's / employee's zone is derived via
+   `region_id → regions.zone_id`. A region belongs to one zone at a time; transferring a region moves all
+   its sites and employees with it (historic `zone_id` snapshots on allocations/daily logs/payrolls are not
+   rewritten). Records with `region_id = NULL` fall outside every zone (invisible to zone managers).
+5. **User management is admin/director only** (`routers/users.py`), including zone assignments.
+6. **Zone access comes from user zone assignments, not from `zone_managers`.** The `zone_managers`
+   table links an *employee* whose `job_title` is exactly `"Zone Manager"` to a zone for display; it
+   grants nothing.
+7. **Human-readable IDs are auto-generated** as "highest existing code + 1", per org:
+   `EMP0001` (employees), `G0001` (guard_no), `CON0001` (contracts), `CLT0001` (clients),
+   `SITE001` (sites — 3 digits), `PAY0001` (payroll), `INV0001` (invoices). They are not DB-unique.
+8. **One active contract per employee** — enforced by the contracts router (creating/renewing expires
+   the previous active contract; extending refuses if another is active). Not enforced by a DB constraint
+   and bypassable via the legacy `/employees/{id}/contracts` endpoints.
+9. **Contract expiry is automatic** — at every backend startup (all orgs) and via
+   `POST /api/contracts/run-expiry-check` (caller's org): active contracts with `end_date < today` become
+   `expired` (`auto_expired = true`) and the employee becomes `inactive`. There is no scheduler/cron.
+10. **Site deactivation requires approval** by `admin`, `director` or (legacy) `manager` — `hr` and
+    `zone_manager` can only request. Approval ends all active guard allocations at the site.
+    (Bypass: `PUT /sites/{id}` with `status: "inactive"` is not blocked, and the edit form offers it.)
+11. **Contract extension has no approval step** — it is executed immediately by `admin`, `hr` or
+    `zone_manager` (note: `director` is *not* allowed). "Extension needs MD approval" is **not implemented**.
+12. **Guard-to-site region matching is not enforced** — any available employee can be allocated to any
+    active site the caller may manage. "Guard can only be assigned to a site in their region" is **not
+    implemented**.
+13. **Files are stored as GCS object paths, never URLs**; signed URLs (60 min) are generated on read.
+    `GET /files/signed-url` only signs paths that belong to an employee document/photo of the caller's org.
+14. **Phone numbers** must be Tanzanian: `^(\+255|0)[67]\d{8}$` (employee create — backend; clients,
+    sites, referees, NOK — frontend only). **NIN** must be exactly 20 digits (employee create).
+15. **Money** is stored as `Float` and formatted as TZS; no currency column, no tax/VAT anywhere.
+
+## Module-by-Module Rules
+
+### HR / Employees
+File: `backend/routers/employees.py`
+
+- Create requires: first_name, last_name, nationality, phone_1 (TZ format), physical_address (≥5 chars),
+  job_title. Optional NIN must be 20 digits; phone_2 TZ format. `region_id` must belong to the org.
+- `employee_id` and `guard_no` are auto-assigned on create (every employee gets a guard number).
+- `date_joined` in the request is stored as `hire_date`; legacy quirk: if only `termination_date` is sent,
+  it is treated as the hire date.
+- Updates (`PUT`) skip all validators; `employment_status` can be changed directly via update (bypassing
+  offboard/rehire logic). The frontend's `mapEmployeePayload` always sends `employment_status`.
+- Delete is a hard delete with ORM cascades (bank, referees, NOK, contracts, documents, history, payrolls,
+  periods, zone-manager rows). It fails if the employee has allocation/transfer history.
+- **Profile completion** (`compute_completion`): 8 sections × 12.5 %:
+  basic details (11 fields: first_name, last_name, gender, date_of_birth, nationality, nin, phone_1,
+  physical_address, hire_date, employment_status, job_title — partial credit), photo (GCS `photo_path`
+  only), bank details (≥1 account with bank_name + account_number + account_name), referee (≥1 with name,
+  phone, relationship), next of kin (≥1 with name, phone_1, relationship), contract (has an active
+  contract), assets (share of **required** kit items currently held; 100 % if the org has no kit or no
+  required items), documents (≥1 document row). Filter buckets: complete = 100, nearly_complete = 75–99,
+  incomplete < 75.
+- **Kit score** (list column / filter): `issued distinct kit items / total kit items`; "complete" when all
+  kit items (required and optional) are held. "Held" = an issuance with `quantity_returned <
+  quantity_issued`.
+- Only `active` or `rehired` employees can be issued assets or offboarded.
+- **Offboarding** (`POST /employees/{id}/offboard`):
+  - Departure reason → status: resigned→resigned, terminated→terminated, contract_expired→inactive,
+    absconded→absconded, other→inactive. `termination_date = last_working_date`.
+  - Asset handling: listed returns are processed; if reason is `absconded`, **every** outstanding
+    issuance is written off as absconded; otherwise only the ones listed as absconded. Remaining
+    outstanding assets do not block offboarding (count returned as `assets_outstanding`).
+  - Current employment period closed (end_date, reason, notes, `ended`) — only if `current_period_id` is set.
+  - `end_active_contract` (default true) → active contract becomes `terminated` with reason = notes or
+    departure reason.
+  - Active site allocation ended; employee becomes `available` with no current site.
+- **Rehire** (`POST /employees/{id}/rehire`): allowed from resigned / terminated / absconded / inactive.
+  Creates employment period #`total_employment_periods + 1`, status `rehired`, `hire_date = rehire_date`,
+  clears `termination_date`. No contract is created (must be added separately).
+- Employment periods are **not** created on employee creation (migration back-filled period 1 for
+  employees that existed in May 2026).
+- Documents: types national_id | referee_id | next_of_kin_id | contract | certificate |
+  disciplinary_letter | other; PDF/JPEG/PNG/WEBP ≤ 20 MB. Photos: JPEG/PNG/WEBP ≤ 5 MB; uploading replaces
+  (deletes) the previous GCS photo.
+- One user account per employee (users router).
+
+### Contracts
+File: `backend/routers/contracts.py`
+
+- Duration is **3 or 6 months only** for create and renew; `end_date = start_date + duration` (calendar
+  months via `relativedelta`). Extensions allow 1–24 months.
+- Create: always `active` immediately (no draft/approval). Any existing active contract is expired,
+  marked `auto_expired`, `termination_reason = "Superseded by new contract CON…"`, `superseded_by` set; the
+  response carries a `warning`. Employee status → `active`.
+- Patch: only active contracts; only `salary_amount` and `notes` may change. Expired/terminated contracts
+  are read-only.
+- Terminate: only active contracts; type `terminated` or `mutual_termination`; reason ≥ 20 characters;
+  date defaults to today; employee status → `terminated` (for both types).
+- Renew: only from a **non-active** contract; creates a new active contract (old one untouched unless
+  some other contract is still active, which is then expired); employee → `active`.
+- Extend: roles admin/hr/zone_manager; only active contracts with an end date; refuses if another active
+  contract exists; new contract starts on the old `end_date` (same day, not +1) and inherits job title /
+  workstation; salary optionally updated (`new_salary > 0` required when `update_salary`); old contract →
+  `expired` with `auto_expired = false`, `superseded_by = new`. `is_extension`/`extended_from_id` form a
+  chain. Employee status is not changed.
+- Auto-expiry: see Core Rule 9.
+- Payroll prefills base salary from the active contract (`GET /employees/{id}/active-contract`).
+
+### Sites & Allocation
+Files: `backend/routers/sites.py`, `backend/routers/allocations.py`, `backend/routers/clients.py`
+
+Clients:
+- Create requires client_name, contact_person, phone_1, address (frontend also validates TZ phone and
+  email formats). Status: active | inactive | prospect (no transitions enforced).
+- Deleting a client cascades its sites (fails if invoices/payments/allocations exist).
+
+Sites:
+- A site must belong to a client of the same org; `region_id` optional (but without it the site has no
+  zone: zone managers can't see it, can't log it, allocations get `zone_id = NULL`).
+- Status values active | inactive | under_review.
+- **Deactivation workflow**: request (any user; site must be `active`; reason ≥ 20 chars; no other
+  pending request) → notifications to all active admin/director/manager users → approve (site `inactive`,
+  all active allocations ended today, those guards → `available`, requester notified) or reject (request
+  cleared, requester notified with reason). Reactivate (approver roles) only from `inactive`; guards are
+  not restored.
+
+Allocations:
+- A guard can have only one active allocation: allocate refuses if `availability_status == allocated`.
+- Cannot allocate to an `inactive` site. Transfer does **not** check the destination's status.
+- Zone managers must be assigned to the site's zone to allocate/deallocate, and to **both** zones for a
+  transfer. Full-access roles are unrestricted.
+- Allocation stores a `zone_id` snapshot of the site's zone.
+- Transfer = end current allocation on `transfer_date` + new active allocation from `transfer_date` +
+  `guard_transfers` audit row (`completed`).
+- Deallocation ends the allocation today and sets the guard `available`.
+- Allocation, deactivation approval and offboarding all maintain `employees.availability_status` and
+  `employees.current_site_id` in sync with the active allocation.
+- Available-guard lists use only `availability_status = available` (employment status not checked).
+- Not enforced: region matching, employment status on allocate, site headcount limits.
+
+### Assets & Inventory
+Files: `backend/routers/inventory.py`, `issuances.py`, `guard_kit.py`, `asset_types.py`, `store.py`,
+`write_offs.py`, and the asset endpoints in `employees.py`
+
+- **One central store per org** (seeded; no create endpoint). Items belong to that store.
+- Stock arithmetic per item: `current_count` = owned units (incl. issued), `issued_count` = units out,
+  `available = current_count − issued_count`, `written_off_count` cumulative,
+  `total_value = unit_cost × current_count`.
+- Every movement writes an `inventory_transactions` row: receive (in), issue (out), return (in),
+  write_off (out), adjustment (in/out).
+- Receive: quantity > 0; optionally updates `unit_cost` (last cost wins — no averaging).
+- Issue: quantity > 0 and ≤ available; employees must be `active`/`rehired`; recipient name snapshotted.
+  Zone managers may only issue to **employees** in their zones (`POST /issuances` and
+  `POST /employees/{id}/assets/issue`). The UI issues to employees only from the employee's Assets tab
+  and to sites only from InventoryDetail.
+- Return: quantity 1..outstanding; `issued_count` decremented; status → partially_returned /
+  fully_returned. Cannot return a `fully_returned` or `lost` issuance.
+- Write-off (from stock): quantity ≤ available; decrements `current_count`, increments `written_off_count`;
+  reasons damaged | lost | expired | obsolete | other; optional `approved_by` (not enforced). Linking an
+  active issuance marks it `lost`.
+- Absconded (bulk-return or offboard): outstanding units are written off (`reason = absconded`),
+  decrementing both `issued_count` and `current_count`; issuance → `status = lost`,
+  `return_status = absconded`, `absconded = true`.
+- Adjust: `out` limited to available.
+- Delete item only when `current_count == 0` and `issued_count == 0`. Delete asset type only when no
+  items use it.
+- Overdue: an issuance with `expected_return_date < today` and still outstanding (`status == active` in
+  issuances API; `return_status in (pending, partially_returned)` in employee asset APIs).
+- **Guard kit**: org-wide list of inventory items every guard should hold, each `is_required` or optional;
+  an item can appear once. Manage: admin/director/hr; delete: admin/director.
+
+### Payroll
+File: `backend/routers/payrolls.py`
+
+- One payroll record per employee per month (`YYYY-MM`) — API check + DB unique constraint.
+- `net_pay = base_salary + allowances + overtime − deductions`, recomputed on every update.
+- Base salary is prefilled in the UI from the active contract's `salary_amount` (editable).
+- Status flow in the UI: draft → approved → paid (PayrollDetail buttons). The backend accepts any status
+  value on create/update and any transition; `pending` and `cancelled` exist but are unused by the UI.
+- Only `draft` payrolls can be deleted. Paid payrolls remain editable via the API.
+- Bulk create skips unknown employees and existing (employee, month) pairs, reporting them in `errors`.
+- `zone_id` is optional and informational (list filter); bulk entries don't set it.
+
+### Invoices & Payments
+File: `backend/routers/invoices.py`
+
+- Invoice = client + one or more sites, each with line items (`guard` or `asset`, quantity × rate).
+- `amount = round(quantity × rate, 2)`; site subtotal = Σ amounts; `grand_total` = Σ subtotals — always
+  computed server-side. No tax/VAT/discounts.
+- Sites on an invoice must be in the org; the UI only offers the selected client's active sites, the API
+  does not check the client match. `site_name` is snapshotted.
+- Dates are `YYYY-MM-DD` strings; month filter is a string prefix match on `issue_date`.
+- Status flow in the UI: draft → sent → paid | overdue; overdue → paid. The API accepts any status and
+  any transition; `cancelled` is never offered. Nothing marks invoices overdue automatically.
+- Editing is allowed in every status via the API; updating `sites` replaces all sites/items.
+- Only `draft` invoices can be deleted.
+- Payments: always recorded as `completed`; may be allocated to invoices of the org; allocations are not
+  validated against the payment amount or invoice balance and do not change invoice status. There is no
+  payments UI.
+- Printing: InvoiceDetail renders an HTML invoice (with org address and bank details from
+  `GET /organization`) into a popup and triggers `print()`.
+
+### Daily Logs
+File: `backend/routers/daily_logs.py`
+
+- **One log per site per day** (`uq_daily_logs_org_site_date`); submissions upsert.
+- Each log has two shifts, morning and evening, submitted separately. `log_status`:
+  both submitted → `complete`; only morning → `morning_only`; only evening → `evening_only`; neither →
+  `incomplete`. "Pending" filter = anything not complete.
+- Only for sites in the caller's org that are not `inactive`; zone managers only for sites in their
+  zones (sites without a region are refused for them).
+- Attendance per guard (unique per log): `shift_assignment` morning | evening | both; statuses present |
+  absent | late | left_early | na. The shift a guard is not assigned to is forced to `na`.
+- Default roster = guards with an active allocation at the site (UI loads them; API falls back to them
+  if the attendance list is empty). Attendance employees must belong to the org.
+- Shift assignments become fixed once either shift has been submitted.
+- Submitting a shift also pre-fills the other shift's statuses if that shift has not been submitted yet.
+- Incidents: types guard_absent | theft | complaint | injury | misconduct | other (UI list), severity
+  low | medium | high; duplicates (same type + description) are ignored on re-submit.
+- `overall_status`: normal | incident | critical (set by submitter, not derived from incidents).
+- `zone_id` on the log is a snapshot of the site's zone at first submission; `submitted_by` = last
+  submitter; `submission_time` = first creation.
+- Present count = morning presents + evening presents (a "both" guard present all day counts twice).
+- ZM dashboard: "unsubmitted today" = active sites in scope without a `complete` log for today.
+- The UI disables re-saving a shift that is already submitted; the API does not prevent it.
+
+### Events
+**No Events module exists.** There are no event models, routers, or pages. The zone-manager dashboard
+returns `open_events: 0`, `recent_events: []`, `pending_asset_requests: 0`, `pending_requests: []` as
+hard-coded placeholders.
+
+### Notifications
+Files: `backend/routers/notifications.py`, `backend/routers/sites.py`
+
+- Notifications are per user; users only ever see and update their own.
+- Only the site-deactivation workflow creates notifications:
+  - `site_deactivation_request` → every active admin/director/manager in the org, `requires_action = true`.
+  - `site_deactivation_approved` / `site_deactivation_rejected` → the requester.
+  - `action_url` is a frontend route (`/sites/<id>`); clicking navigates there and marks it read.
+- `requires_action` is never cleared automatically when the request is resolved.
+- The list endpoint returns at most 20 newest; the header bell polls every 30 s and computes the unread
+  badge from those 20.
+- No email/SMS/push delivery.
+
+### Reports
+File: `backend/routers/reports.py`
+
+- Contract expiry counts: active contracts ending today..+7 days and today..+30 days (org-wide).
+  The dashboard shows the 7-day alert to full-access roles; the employee list shows a dismissable 30-day
+  banner.
+- Employee report filters: zones (intersected with a ZM's zones), regions, current sites, clients of
+  current sites, employment/availability/contract statuses (`no_contract` = never had any contract),
+  contract expiring within N days, has disciplinary letter (document type), has assets issued (issuance
+  status active/partially_returned). Field groups are opt-in; bank/NOK/referee columns use the first
+  related row. Preview = 10 rows. CSV export and print are client-side.
+
+### Users & Auth
+Files: `backend/routers/auth.py`, `backend/routers/users.py`, `backend/utils/auth.py`
+
+- Inactive users cannot log in (403). Deactivation does not revoke already-issued tokens.
+- Emails are lower-cased on create/update via the users API; login compares exactly.
+- Access token 30 min, refresh token 7 days; the frontend does not refresh (session ends at 30 min).
+- Logout revokes all of the user's refresh tokens.
+- Forgot password is a no-op placeholder.
+- The seed creates `admin@securityops.com` / `Admin123!` for the demo org if the org doesn't exist.
+
+## Status Flows
+
+### Employee (`employees.employment_status`)
+```
+             create (default)            offboard(resigned)      → resigned ─┐
+   ───────────────► active ─────────────offboard(terminated)     → terminated┤
+                      │  ▲              offboard(absconded)      → absconded ├──rehire──► rehired
+                      │  │              offboard(contract_expired|other) → inactive ┘        │
+                      │  │                                                                  │
+                      │  └── contract create/renew (any status → active)                    │
+                      ├── contract terminate / mutual_termination → terminated               │
+                      └── contract auto-expiry → inactive                                    │
+   rehired ── offboard (same mapping as active) ─────────────────────────────────────────────┘
+   on_leave: settable only via PUT /employees/{id}; no workflow.
+   Any status can also be set directly via PUT /employees/{id}.
+```
+Offboard is allowed only from `active`/`rehired`; rehire only from resigned/terminated/absconded/inactive.
+
+### Availability (`employees.availability_status`)
+`available ⇄ allocated` — allocate → allocated; deallocate / site deactivation approval / offboard →
+available; transfer keeps `allocated`.
+
+### Contract (`employee_contracts.status`)
+```
+ create/renew/extend ──► active ──terminate──► terminated | mutual_termination
+                           │
+                           ├─ end_date passed (startup or run-expiry-check) ─► expired (auto_expired=true)
+                           ├─ superseded by create/renew ────────────────────► expired (auto_expired=true, superseded_by)
+                           ├─ extended ──────────────────────────────────────► expired (auto_expired=false, superseded_by)
+                           └─ employee offboarded (end_active_contract) ─────► terminated
+ renew is allowed from any non-active status (creates a new contract).
+ draft: only via legacy /employees/{id}/contracts; no workflow. No pending_approval status exists.
+```
+
+### Site (`sites.status` + `sites.deactivation_status`)
+```
+ active ──request-deactivation──► active + deactivation_status=pending_approval
+            │                         ├─ approve ─► inactive + deactivation_status=approved (allocations ended)
+            │                         └─ reject  ─► active + deactivation_status=NULL
+ inactive ──reactivate──► active (deactivation fields cleared)
+ PUT /sites/{id} can set active | inactive | under_review directly (no workflow).
+```
+
+### Client (`clients.status`)
+active | inactive | prospect — set freely on create/update; no transitions enforced.
+
+### Site allocation (`employee_site_allocations.status`)
+`active → ended` (deallocate, transfer, site deactivation approval, offboard). Never reopened.
+
+### Guard transfer
+Always `completed` on creation.
+
+### Asset issuance (`inventory_issuances.status` / `return_status`)
+```
+ status:        active ──partial return──► partially_returned ──return rest──► fully_returned
+                  │                              │
+                  ├── absconded (bulk-return/offboard) / write-off link ──► lost
+ return_status: pending ──► partially_returned ──► fully_returned      (only via employee bulk-return / offboard)
+                  └──► absconded                                        (bulk-return / offboard)
+ The generic POST /issuances/{id}/return updates `status` only; return_status stays 'pending'.
+ Write-off with reference_issuance_id sets status=lost (only if status was 'active').
+```
+
+### Payroll (`payrolls.status`)
+UI: `draft ──Approve──► approved ──Mark as Paid──► paid`; delete only in `draft`.
+Enum also has `pending`, `cancelled` (unused). Backend accepts any transition.
+
+### Invoice (`invoices.status`)
+UI: `draft ──Send──► sent ──► paid | overdue`, `overdue ──► paid`; delete only in `draft`.
+Enum also has `cancelled` (unused). Backend accepts any transition; nothing auto-sets overdue.
+
+### Payment (`payments.status`)
+Always created `completed`; `pending | failed | refunded` unused.
+
+### Daily log (`daily_logs.log_status`)
+`incomplete → morning_only | evening_only → complete` (derived from the two submitted flags).
+
+### Employment period (`employment_periods.status`)
+`active → ended` (offboard). New period created `active` on rehire.
+
+### User zone assignment (`user_zone_assignments.status`)
+`active → inactive` when zones are replaced via `POST /users/{id}/zones`.
+
+### Site deactivation notification
+Created unread with `requires_action`; `is_read` flips on click / mark-all; `requires_action` never cleared.

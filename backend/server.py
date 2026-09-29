@@ -99,7 +99,7 @@ async def lifespan(app: FastAPI):
 
 # Create the main app
 app = FastAPI(
-    title="Lakezone Operation System API",
+    title="Lakezone Security API",
     description="Multi-tenant SaaS platform for security guard companies",
     version="1.0.0",
     lifespan=lifespan
@@ -129,7 +129,7 @@ api_router.redirect_slashes = False
 # Health check endpoint
 @api_router.get("")
 async def root():
-    return {"message": "Lakezone Operation System API", "status": "healthy"}
+    return {"message": "Lakezone Security API", "status": "healthy"}
 
 
 @api_router.get("/health")

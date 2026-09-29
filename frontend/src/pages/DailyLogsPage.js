@@ -1,7 +1,7 @@
 import { Link, useNavigate } from 'react-router-dom';
-import { useQuery } from '@tanstack/react-query';
+import { useQuery, keepPreviousData } from '@tanstack/react-query';
 import { Card, CardContent } from '../components/ui/card';
-import { Badge } from '../components/ui/badge';
+import { Skeleton } from '../components/ui/skeleton';
 import { Button } from '../components/ui/button';
 import {
   Select,
@@ -10,7 +10,7 @@ import {
   SelectTrigger,
   SelectValue,
 } from '../components/ui/select';
-import { ClipboardList, Plus, Loader2, MapPin, AlertTriangle, Users } from 'lucide-react';
+import { ClipboardList, Plus, MapPin, AlertTriangle, Users } from 'lucide-react';
 import dailyLogService from '@/services/dailyLogService';
 import zoneService from '@/services/zoneService';
 import siteService from '@/services/siteService';
@@ -50,16 +50,28 @@ const formatTime = (dt) => {
   return new Date(dt).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' });
 };
 
-const FILTER_DEFAULTS = { zone_id: 'all', site_id: 'all', date_from: '', date_to: '', log_status: 'all' };
+const defaultDateFrom = () => {
+  const today = new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'Africa/Dar_es_Salaam', year: 'numeric', month: '2-digit', day: '2-digit',
+  }).format(new Date());
+  const date = new Date(`${today}T12:00:00Z`);
+  date.setUTCDate(date.getUTCDate() - 30);
+  return date.toISOString().slice(0, 10);
+};
+
+// 'default' distinguishes the initial date from an explicitly cleared date in the URL.
+const FILTER_DEFAULTS = { zone_id: 'all', site_id: 'all', date_from: '', date_to: '', log_status: 'all', date_mode: 'default', page: '1' };
 
 const DailyLogsPage = () => {
   const navigate = useNavigate();
   const { isFullAccess } = useZoneScope();
-  const { filters, setFilters, clearFilters, hasActiveFilters } = useFilterState(FILTER_DEFAULTS);
+  const { filters, setFilters, hasActiveFilters } = useFilterState(FILTER_DEFAULTS);
 
   const zoneFilter = filters.zone_id;
   const siteFilter = filters.site_id;
-  const dateFrom = filters.date_from;
+  const dateFrom = filters.date_from || (filters.date_mode === 'default' && !filters.date_to ? defaultDateFrom() : '');
+  const page = Math.max(1, Number.parseInt(filters.page, 10) || 1);
+  const updateFilters = (updates) => setFilters({ ...updates, page: '1' });
   const dateTo = filters.date_to;
   const logStatus = filters.log_status;
 
@@ -76,7 +88,7 @@ const DailyLogsPage = () => {
   });
   const sites = sitesQuery.data?.data || [];
 
-  const params = {};
+  const params = { page, limit: 25, all_dates: !dateFrom && !dateTo };
   if (zoneFilter !== 'all') params.zone_id = zoneFilter;
   if (siteFilter !== 'all') params.site_id = siteFilter;
   if (dateFrom) params.date_from = dateFrom;
@@ -86,8 +98,14 @@ const DailyLogsPage = () => {
   const logsQuery = useQuery({
     queryKey: ['daily-logs', params],
     queryFn: () => dailyLogService.getAll(params),
+    staleTime: 60 * 1000,
+    refetchOnWindowFocus: false,
+    refetchOnMount: true,
+    placeholderData: keepPreviousData,
   });
-  const logs = logsQuery.data || [];
+  const logs = logsQuery.data?.data || [];
+  const total = logsQuery.data?.total || 0;
+  const totalPages = logsQuery.data?.total_pages || 0;
 
   const filteredSites = zoneFilter !== 'all'
     ? sites.filter(s => {
@@ -116,12 +134,12 @@ const DailyLogsPage = () => {
 
       {/* Filters */}
       <div className="flex flex-wrap gap-3">
-        <Select value={logStatus} onValueChange={(value) => setFilters({ log_status: value })}>
+        <Select value={logStatus} onValueChange={(value) => updateFilters({ log_status: value })}>
           <SelectTrigger className="w-[170px]"><SelectValue /></SelectTrigger>
           <SelectContent><SelectItem value="all">All statuses</SelectItem><SelectItem value="complete">Complete</SelectItem><SelectItem value="incomplete">Incomplete</SelectItem><SelectItem value="pending">Pending</SelectItem></SelectContent>
         </Select>
         {isFullAccess && (
-          <Select value={zoneFilter} onValueChange={(v) => setFilters({ zone_id: v, site_id: 'all' })}>
+          <Select value={zoneFilter} onValueChange={(v) => updateFilters({ zone_id: v, site_id: 'all' })}>
             <SelectTrigger className="w-[160px]">
               <SelectValue placeholder="All Zones" />
             </SelectTrigger>
@@ -134,7 +152,7 @@ const DailyLogsPage = () => {
           </Select>
         )}
 
-        <Select value={siteFilter} onValueChange={(value) => setFilters({ site_id: value })}>
+        <Select value={siteFilter} onValueChange={(value) => updateFilters({ site_id: value })}>
           <SelectTrigger className="w-[180px]">
             <SelectValue placeholder="All Sites" />
           </SelectTrigger>
@@ -150,7 +168,7 @@ const DailyLogsPage = () => {
           <input
             type="date"
             value={dateFrom}
-            onChange={e => setFilters({ date_from: e.target.value })}
+            onChange={e => updateFilters({ date_from: e.target.value, date_mode: 'custom' })}
             className="h-9 px-3 text-sm border border-slate-200 rounded-md focus:outline-none focus:ring-2 focus:ring-slate-400"
             placeholder="From"
           />
@@ -158,24 +176,46 @@ const DailyLogsPage = () => {
           <input
             type="date"
             value={dateTo}
-            onChange={e => setFilters({ date_to: e.target.value })}
+            onChange={e => updateFilters({ date_from: dateFrom, date_to: e.target.value, date_mode: 'custom' })}
             className="h-9 px-3 text-sm border border-slate-200 rounded-md focus:outline-none focus:ring-2 focus:ring-slate-400"
             placeholder="To"
           />
         </div>
 
-        {hasActiveFilters && (
-          <Button variant="ghost" onClick={clearFilters} className="text-gray-500">
+        {(hasActiveFilters || dateFrom || dateTo) && (
+          <Button variant="ghost" onClick={() => setFilters({ ...FILTER_DEFAULTS, date_mode: 'all' })} className="text-gray-500">
             Clear Filters
           </Button>
         )}
       </div>
 
+      <p className="text-sm text-slate-500" aria-live="polite">
+        {dateFrom === defaultDateFrom() && !dateTo ? 'Showing last 30 days' : !dateFrom && !dateTo ? 'Showing all dates' : 'Showing selected dates'}
+        {logsQuery.isFetching && !logsQuery.isLoading && ' Updating...'}
+      </p>
+
       {/* Content */}
       {logsQuery.isLoading ? (
-        <div className="flex items-center justify-center py-16">
-          <Loader2 className="w-8 h-8 animate-spin text-slate-400" />
+        <div className="space-y-3" role="status" aria-label="Loading daily logs">
+          {Array.from({ length: 10 }, (_, index) => (
+            <Card key={index} aria-hidden="true">
+              <CardContent className="py-4 px-5 min-h-[112px] sm:min-h-[80px]">
+                <div className="flex flex-col sm:flex-row sm:items-center gap-3">
+                  <div className="flex-1 min-w-0">
+                    <Skeleton className="h-6 w-2/3" />
+                    <Skeleton className="h-5 w-5/6 mt-1" />
+                  </div>
+                  <Skeleton className="h-5 w-36 shrink-0" />
+                </div>
+              </CardContent>
+            </Card>
+          ))}
         </div>
+      ) : logsQuery.isError ? (
+        <Card><CardContent className="py-12 text-center text-red-600" role="alert">
+          <p>{logsQuery.error?.response?.data?.detail || 'Failed to load daily logs'}</p>
+          <Button variant="outline" className="mt-3" onClick={() => logsQuery.refetch()}>Retry</Button>
+        </CardContent></Card>
       ) : logs.length === 0 ? (
         <Card className="border-dashed">
           <CardContent className="py-16 text-center">
@@ -194,9 +234,9 @@ const DailyLogsPage = () => {
       ) : (
         <div className="space-y-3">
           {logs.map(log => (
-            <Link key={log.id} to={`/daily-logs/${log.id}`}>
+            <Link className="block" key={log.id} to={`/daily-logs/${log.id}`}>
               <Card className="hover:border-slate-300 transition-colors cursor-pointer">
-                <CardContent className="py-4 px-5">
+                <CardContent className="py-4 px-5 min-h-[112px] sm:min-h-[80px]">
                   <div className="flex flex-col sm:flex-row sm:items-center gap-3">
                     {/* Left: site + date info */}
                     <div className="flex-1 min-w-0">
@@ -235,6 +275,17 @@ const DailyLogsPage = () => {
               </Card>
             </Link>
           ))}
+        </div>
+      )}
+      {!logsQuery.isLoading && !logsQuery.isError && (
+        <div className="flex items-center justify-between gap-3 text-sm">
+          <span className="text-slate-500">{total} logs - Page {page} of {Math.max(1, totalPages)}</span>
+          <div className="flex gap-2">
+            <Button variant="outline" disabled={page <= 1 || logsQuery.isFetching}
+              onClick={() => setFilters({ page: String(page - 1) })}>Previous</Button>
+            <Button variant="outline" disabled={page >= totalPages || logsQuery.isFetching}
+              onClick={() => setFilters({ page: String(page + 1) })}>Next</Button>
+          </div>
         </div>
       )}
     </div>

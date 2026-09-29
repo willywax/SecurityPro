@@ -1,3 +1,4 @@
+import { COMPANY_NAME, COMPANY_MOTTO } from '@/constants/branding';
 import { useState } from 'react';
 import { NavLink, useLocation } from 'react-router-dom';
 import { useAuth } from '../../context/AuthContext';
@@ -92,7 +93,7 @@ const Sidebar = ({ onClose }) => {
   return (
     <div className="flex flex-col h-full bg-[#0F172A] text-slate-300" data-testid="sidebar">
       {/* Logo */}
-      <div className="h-16 flex items-center px-6 border-b border-slate-700/50">
+      <div className="min-h-20 flex items-center px-4 py-3 border-b border-slate-700/50">
         <div className="flex items-center gap-3">
           {organization?.logo_url ? (
             <img src={organization.logo_url} alt={organization.name} className="w-8 h-8 rounded-lg object-cover" />
@@ -101,7 +102,7 @@ const Sidebar = ({ onClose }) => {
               <Shield className="w-4 h-4 text-white" />
             </div>
           )}
-          <span className="text-white font-semibold text-sm truncate">Opsys</span>
+          <div className="min-w-0"><p className="text-white font-semibold text-sm">{COMPANY_NAME}</p><p className="text-slate-400 text-xs mt-1">{COMPANY_MOTTO}</p></div>
         </div>
       </div>
 

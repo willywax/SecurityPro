@@ -1,3 +1,4 @@
+import { COMPANY_NAME, COMPANY_MOTTO } from '@/constants/branding';
 import { useState } from 'react';
 import { useNavigate, Link } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext';
@@ -44,7 +45,7 @@ const Login = () => {
             <div className="w-10 h-10 bg-[#0F172A] rounded-lg flex items-center justify-center">
               <Shield className="w-5 h-5 text-white" />
             </div>
-            <span className="text-xl font-bold tracking-tight text-slate-900">Lakezone Operation System</span>
+            <div><span className="text-xl font-bold tracking-tight text-slate-900">{COMPANY_NAME}</span><p className="text-sm text-slate-500 mt-1">{COMPANY_MOTTO}</p></div>
           </div>
 
           {/* Header */}
@@ -173,10 +174,10 @@ const Login = () => {
         <div className="absolute bottom-12 left-12 right-12">
           <div className="bg-white/10 backdrop-blur-md rounded-xl p-6 border border-white/20">
             <p className="text-white text-lg font-medium mb-2">
-              "Lakezone Operation System transformed how we manage our operations."
+              {COMPANY_MOTTO}
             </p>
             <p className="text-white/70 text-sm">
-              - Operations Director, Lakezone
+              {COMPANY_NAME}
             </p>
           </div>
         </div>

@@ -1,4 +1,9 @@
-import { useState, useCallback } from 'react';
+import { COMPANY_MOTTO } from '@/constants/branding';
+import { useState, useCallback, useEffect, useRef } from 'react';
+import { LoadingButton } from '@/components/common/LoadingButton';
+import { useFilterState } from '@/hooks/useFilterState';
+import reportService from '@/services/reportService';
+import { toast } from 'sonner';
 import { useSearchParams, useNavigate } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
@@ -533,4 +538,221 @@ const EmployeeReportPage = () => {
   );
 };
 
-export default EmployeeReportPage;
+const ASSET_FILTER_DEFAULTS = { zone_id: '', region_id: '', selected_items: '' };
+
+const AssetLocationSelect = ({ label, value, options, placeholder, disabled, onChange }) => {
+  const [open, setOpen] = useState(false);
+  return <div>
+    <p className="text-sm font-medium text-slate-700 mb-2">{label}</p>
+    <Popover open={open} onOpenChange={setOpen}>
+      <PopoverTrigger asChild>
+        <Button role="combobox" aria-label={label} aria-expanded={open} variant="outline" disabled={disabled} className="w-full justify-between">
+          {options.find(option => option.value === value)?.label || placeholder}
+          <ChevronsUpDown className="w-4 h-4 ml-2" />
+        </Button>
+      </PopoverTrigger>
+      <PopoverContent className="w-80 p-0" align="start">
+        <Command>
+          <CommandInput placeholder={`Search ${label.toLowerCase()}...`} />
+          <CommandList><CommandEmpty>No matches found.</CommandEmpty><CommandGroup>
+            {options.map(option => <CommandItem key={option.value} value={`${option.label} ${option.value}`} onSelect={() => { onChange(option.value); setOpen(false); }}>
+              <Check className={cn('mr-2 h-4 w-4', value === option.value ? 'opacity-100' : 'opacity-0')} />{option.label}
+            </CommandItem>)}
+          </CommandGroup></CommandList>
+        </Command>
+      </PopoverContent>
+    </Popover>
+  </div>;
+};
+
+const RECONCILIATION_PRINT_CSS = `
+  @page { size: landscape; margin: 12mm 10mm 16mm;
+    @bottom-right { content: "Page " counter(page) " of " counter(pages); font-size: 10px; }
+  }
+  body { font-family: Arial, sans-serif; color: #111; margin: 0; }
+  h1 { font-size: 20px; } h2 { font-size: 15px; }
+  .company-name { text-align: center; font-weight: bold; font-size: 20px; }
+  table { width: 100%; border-collapse: collapse; font-size: 11px; margin: 12px 0; }
+  th, td { border: 1px solid #555; padding: 5px; text-align: left; overflow-wrap: anywhere; }
+  thead { display: table-header-group; } tr { break-inside: avoid; page-break-inside: avoid; }
+  .asset-held { color: #166534; } .asset-missing { color: #b91c1c; }
+  .report-table-scroll { overflow: visible; }
+  @media print { button, nav, aside, .print-controls { display: none !important; }
+    body { print-color-adjust: exact; -webkit-print-color-adjust: exact; }
+  }
+`;
+
+const AssetReconciliationReport = () => {
+  const { filters, setFilters: persistFilters } = useFilterState(ASSET_FILTER_DEFAULTS);
+  const pending = useRef({});
+  const latestFilters = useRef(filters);
+  latestFilters.current = filters;
+  const [report, setReport] = useState(null);
+  const [generated, setGenerated] = useState(null);
+  const [generating, setGenerating] = useState(false);
+  const [exporting, setExporting] = useState(false);
+  const [error, setError] = useState('');
+  const reportRef = useRef(null);
+  const generation = useRef(0);
+  useEffect(() => {
+    if (Object.entries(pending.current).every(([key, value]) => filters[key] === value)) pending.current = {};
+  }, [filters]);
+  useEffect(() => () => { generation.current += 1; }, []);
+  const updateFilters = changes => {
+    pending.current = { ...pending.current, ...changes };
+    persistFilters(pending.current);
+    generation.current += 1;
+    setGenerating(false);
+    setReport(null);
+    setError('');
+  };
+  const selectedIds = [...new Set(filters.selected_items.split(',').filter(Boolean))];
+  const zones = useQuery({ queryKey: ['asset-report-zones'], queryFn: reportService.getAssetReportZones });
+  const regions = useQuery({ queryKey: ['asset-report-regions', filters.zone_id], queryFn: () => reportService.getAssetReportRegions(filters.zone_id), enabled: Boolean(filters.zone_id) });
+  const inventory = useQuery({ queryKey: ['asset-report-items'], queryFn: reportService.getAssetReportItems });
+  const kit = useQuery({ queryKey: ['asset-report-kit'], queryFn: reportService.getAssetReportKit });
+  const organization = useQuery({ queryKey: ['asset-report-organization'], queryFn: reportService.getAssetReportOrganization });
+  const companyName = organization.data?.company_name || organization.data?.org_name || organization.data?.name || '';
+  const items = inventory.data || [];
+  const groups = Object.entries(items.reduce((result, item) => {
+    const type = item.asset_type_name || 'Other';
+    (result[type] ||= []).push(item);
+    return result;
+  }, {})).sort(([a], [b]) => a.localeCompare(b));
+  const updateItems = (ids, checked) => {
+    const current = (pending.current.selected_items ?? latestFilters.current.selected_items).split(',').filter(Boolean);
+    const next = checked ? [...new Set([...current, ...ids])] : current.filter(id => !ids.includes(id));
+    updateFilters({ selected_items: next.join(',') });
+  };
+  const selectionValid = Boolean(filters.zone_id) && selectedIds.length > 0 &&
+    selectedIds.every(id => items.some(item => item.id === id)) &&
+    (zones.data || []).some(zone => zone.id === filters.zone_id) &&
+    (!filters.region_id || (regions.data || []).some(region => region.id === filters.region_id));
+  const canGenerate = selectionValid && !zones.isError && !inventory.isError && !regions.isError;
+  const generate = async () => {
+    if (!canGenerate) return;
+    const request = { zone_id: filters.zone_id, region_id: filters.region_id || undefined, item_ids: selectedIds };
+    const ticket = ++generation.current;
+    const filterSnapshot = JSON.stringify(filters);
+    setGenerating(true); setReport(null); setError('');
+    try {
+      const result = await reportService.generateEmployeeAssetReport(request);
+      if (ticket !== generation.current || JSON.stringify(latestFilters.current) !== filterSnapshot) return;
+      setReport(result);
+      setGenerated({ request, date: new Date().toLocaleDateString('en-CA', { timeZone: 'Africa/Dar_es_Salaam' }) });
+    } catch (err) {
+      if (ticket === generation.current) setError(typeof err?.response?.data?.detail === 'string' ? err.response.data.detail : 'Failed to generate report. Please try again.');
+    } finally {
+      if (ticket === generation.current) setGenerating(false);
+    }
+  };
+  const exportCsv = async () => {
+    setExporting(true);
+    try {
+      const blob = await reportService.exportEmployeeAssets(generated.request);
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement('a');
+      link.href = url;
+      const zone = report.filters_used.zone_name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'zone';
+      link.download = `reconciliation-${zone}-${generated.date}.csv`;
+      link.click();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+    } catch { toast.error('Could not export CSV. Please try again.'); }
+    finally { setExporting(false); }
+  };
+  const print = () => {
+    const popup = window.open('', '_blank', 'width=1200,height=850');
+    if (!popup) { toast.error('Allow popups to print this report.'); return; }
+    popup.document.write('<!doctype html><html><head><meta charset="utf-8"><title>Asset Reconciliation Report</title></head><body></body></html>');
+    const style = popup.document.createElement('style');
+    style.textContent = RECONCILIATION_PRINT_CSS;
+    popup.document.head.appendChild(style);
+    popup.document.body.appendChild(reportRef.current.cloneNode(true));
+    popup.document.close();
+    popup.focus();
+    popup.print();
+  };
+  const employees = [...(report?.employees || [])].sort((a, b) =>
+    Number(a.assets_held_count === 0) - Number(b.assets_held_count === 0) || a.region_name.localeCompare(b.region_name) || b.assets_held_count - a.assets_held_count || a.last_name.localeCompare(b.last_name));
+  const selected = report?.filters_used.items || [];
+  return <div className="space-y-6" data-testid="asset-report-tab">
+    <Card><CardHeader><CardTitle>Asset Reconciliation Report</CardTitle></CardHeader>
+      <CardContent className="space-y-5">
+        <p className="text-sm text-slate-600">Includes active and rehired employees, plus other employees with outstanding assets. Employees holding none of the checked items appear at the bottom.</p>
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+          <AssetLocationSelect label="Zone" placeholder={zones.isLoading ? 'Loading zones...' : 'Select zone'} value={filters.zone_id}
+            options={(zones.data || []).map(zone => ({ value: zone.id, label: zone.zone_name }))}
+            onChange={value => updateFilters({ zone_id: value, region_id: '' })} />
+          <AssetLocationSelect label="Region" placeholder="All regions in zone" value={filters.region_id} disabled={!filters.zone_id || regions.isLoading}
+            options={[{ value: '', label: 'All regions in zone' }, ...(regions.data || []).map(region => ({ value: region.id, label: region.region_name }))]}
+            onChange={value => updateFilters({ region_id: value })} />
+        </div>
+        {(zones.isError || regions.isError || inventory.isError) && <p role="alert" className="text-red-700">Could not load report filters. Please reload to try again.</p>}
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <h2 className="font-semibold">Select Assets to Check</h2>
+          <Button variant="outline" onClick={() => updateItems((kit.data || []).map(item => item.item_id).filter(id => items.some(item => item.id === id)), true)} disabled={kit.isLoading || kit.isError || inventory.isLoading}>Select Kit Items</Button>
+        </div>
+        {kit.isError && <p role="alert" className="text-sm text-red-700">Guard kit items could not be loaded.</p>}
+        {inventory.isLoading ? <p>Loading inventory items...</p> : items.length === 0 ? <p>No inventory items available.</p> :
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
+            {groups.map(([type, group]) => {
+              const allChecked = group.every(item => selectedIds.includes(item.id));
+              const someChecked = group.some(item => selectedIds.includes(item.id));
+              return <fieldset key={type} className="border rounded-lg p-4 space-y-3"><legend className="px-1 font-medium">{type}</legend>
+                <label className="flex items-center gap-2 font-medium text-sm"><Checkbox aria-label={`Select All ${type}`} checked={allChecked || (someChecked ? 'indeterminate' : false)} onCheckedChange={checked => updateItems(group.map(item => item.id), checked === true)} />Select All</label>
+                {group.map(item => <label key={item.id} className="flex items-center gap-2 text-sm"><Checkbox aria-label={`${item.item_name} (${type})`} checked={selectedIds.includes(item.id)} onCheckedChange={checked => updateItems([item.id], checked === true)} />{item.item_name} <span className="text-slate-500">({type})</span></label>)}
+              </fieldset>;
+            })}
+          </div>}
+        <p className="text-sm text-slate-600" aria-live="polite">{selectedIds.length} items selected</p>
+        <LoadingButton loading={generating} disabled={!canGenerate || generating} onClick={generate} className="bg-[#0F172A] hover:bg-slate-800">{generating ? 'Generating...' : 'Generate Report'}</LoadingButton>
+        {error && <p role="alert" className="text-red-700">{error}</p>}
+      </CardContent>
+    </Card>
+    {report && <>
+      <div className="flex justify-end gap-2 print-controls">
+        <Button variant="outline" onClick={exportCsv} disabled={exporting}>{exporting ? 'Exporting...' : 'Export CSV'}</Button>
+        <Button variant="outline" onClick={print} disabled={!companyName || organization.isError}>Print</Button>
+      </div>
+      {organization.isError && <p role="alert" className="text-red-700">Company details could not be loaded. Reload before printing.</p>}
+      <section ref={reportRef} className="bg-white rounded-lg border p-5 space-y-5" data-testid="reconciliation-results">
+        <div><p className="company-name text-center text-xl font-bold">{companyName}</p><p style={{ textAlign: 'center', fontSize: '12px' }}>{COMPANY_MOTTO}</p></div>
+        <header><h1 className="text-xl font-bold">Asset Reconciliation Report</h1>
+          <p>Zone: {report.filters_used.zone_name}</p><p>Region: {report.filters_used.region_name || 'All Regions'}</p>
+          <p>Date: {generated.date}</p><p>Assets checked: {selected.map(item => item.item_name).join(', ')}</p>
+        </header>
+        <div><h2 className="font-semibold">Summary</h2>
+          <table className="w-full text-sm border-collapse mt-2"><thead><tr>
+            {['Asset Item', 'Employees With Item', 'Total Units Outstanding'].map(label => <th key={label} className="border p-2 text-left">{label}</th>)}
+          </tr></thead><tbody>{report.summary.per_item.map(item => <tr key={item.item_id}><td className="border p-2">{item.item_name}</td><td className="border p-2">{item.employees_with_item} employees</td><td className="border p-2">{item.total_outstanding_qty} units</td></tr>)}</tbody>
+          <tfoot><tr><td colSpan={3} className="border p-2 font-medium">{report.summary.total_employees} employees in report</td></tr></tfoot></table>
+        </div>
+        {employees.length === 0 ? <p>No eligible employees found in {report.filters_used.zone_name}</p> :
+          <div className="report-table-scroll overflow-x-auto"><table className="w-full text-sm border-collapse" aria-label="Employee asset reconciliation"><thead><tr>
+            {['#', 'Guard No', 'Name', 'Phone', 'Region', 'Site', ...selected.map(item => item.item_name), 'Held', 'Missing'].map((label, index) => <th key={index} className="border p-2 text-left">{label}</th>)}
+          </tr></thead><tbody>{employees.map((employee, index) => <tr key={employee.employee_id} className={employee.assets_missing_count === 0 ? 'bg-white' : employee.assets_held_count <= 1 ? 'bg-red-50' : 'bg-amber-50'}>
+            {[index + 1, employee.guard_no, `${employee.first_name} ${employee.last_name}`, employee.phone_1, employee.region_name, employee.site_name].map((value, i) => <td key={i} className="border p-2">{value || '—'}</td>)}
+            {selected.map(item => { const asset = employee.assets[item.item_id]; return <td key={item.item_id} className={cn('border p-2 whitespace-nowrap', asset.has_asset ? 'asset-held text-green-700' : 'asset-missing text-red-700')} aria-label={asset.has_asset ? `${item.item_name}: ${asset.quantity}` : `${item.item_name}: missing`}>{asset.has_asset ? `✅ ${asset.quantity}` : '❌'}</td>; })}
+            <td className="border p-2">{employee.assets_held_count}/{selected.length}</td><td className="border p-2">{employee.assets_missing_count}</td>
+          </tr>)}</tbody></table></div>}
+        <footer className="text-sm font-medium">Total: {report.summary.total_employees} employees</footer>
+      </section>
+    </>}
+  </div>;
+};
+
+const ReportGenerator = () => {
+  const [params] = useSearchParams();
+  const [tab, setTab] = useState(() => params.has('zone_id') || params.has('selected_items') ? 'assets' : 'employees');
+  return <div className="space-y-6">
+    <div role="tablist" aria-label="Report type" className="flex gap-2 border-b pb-3">
+      <Button role="tab" id="employees-tab" aria-selected={tab === 'employees'} aria-controls="employees-panel" variant={tab === 'employees' ? 'default' : 'outline'} onClick={() => setTab('employees')}>Employee Report</Button>
+      <Button role="tab" id="assets-tab" aria-selected={tab === 'assets'} aria-controls="assets-panel" variant={tab === 'assets' ? 'default' : 'outline'} onClick={() => setTab('assets')}>Asset Reconciliation</Button>
+    </div>
+    <div role="tabpanel" id="employees-panel" aria-labelledby="employees-tab" hidden={tab !== 'employees'}><EmployeeReportPage /></div>
+    <div role="tabpanel" id="assets-panel" aria-labelledby="assets-tab" hidden={tab !== 'assets'}>{tab === 'assets' && <AssetReconciliationReport />}</div>
+  </div>;
+
+};
+
+export default ReportGenerator;

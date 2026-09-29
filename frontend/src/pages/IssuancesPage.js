@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { Card, CardContent } from '../components/ui/card';
 import { Button } from '../components/ui/button';
@@ -11,7 +11,7 @@ import issuanceService from '@/services/issuanceService';
 import { toast } from 'sonner';
 import { useFilterState } from '@/hooks/useFilterState';
 
-const FILTER_DEFAULTS = { status: 'active', issued_to_type: 'all', page: '1' };
+const FILTER_DEFAULTS = { status: 'all', issued_to_type: 'all', zone_id: 'all', region_id: 'all', asset_type_id: 'all', date_from: '', date_to: '', page: '1' };
 
 const statusColors = {
   active: 'bg-blue-100 text-blue-700',
@@ -34,7 +34,22 @@ const Modal = ({ title, children, onClose }) => (
 
 const IssuancesPage = () => {
   const queryClient = useQueryClient();
-  const { filters, setFilters, setFilter, clearFilters, hasActiveFilters } = useFilterState(FILTER_DEFAULTS);
+  const { filters, setFilters: persistFilters, clearFilters: resetFilters, hasActiveFilters } = useFilterState(FILTER_DEFAULTS);
+  // Keep rapid edits together until the persisted filters reflect every pending change.
+  const pendingFilters = useRef({});
+  useEffect(() => {
+    if (Object.entries(pendingFilters.current).every(([key, value]) => filters[key] === value)) {
+      pendingFilters.current = {};
+    }
+  }, [filters]);
+  const setFilters = changes => {
+    pendingFilters.current = { ...pendingFilters.current, ...changes };
+    persistFilters(pendingFilters.current);
+  };
+  const clearFilters = () => {
+    pendingFilters.current = {};
+    resetFilters();
+  };
   const statusFilter = filters.status;
   const typeFilter = filters.issued_to_type;
   const page = Number(filters.page);
@@ -42,15 +57,35 @@ const IssuancesPage = () => {
   const [returnForm, setReturnForm] = useState({ quantity_returned: '', return_condition: 'good', actual_return_date: new Date().toISOString().split('T')[0], notes: '' });
   const [returnErrors, setReturnErrors] = useState({});
 
+  const { data: zones = [], isError: zonesError } = useQuery({
+    queryKey: ['issuance-zones'], queryFn: issuanceService.getZones,
+  });
+  const { data: regions = [], isError: regionsError } = useQuery({
+    queryKey: ['issuance-regions', filters.zone_id],
+    queryFn: () => issuanceService.getRegions(filters.zone_id),
+    enabled: filters.zone_id !== 'all',
+  });
+  const { data: assetTypes = [], isError: assetTypesError } = useQuery({
+    queryKey: ['issuance-asset-types'], queryFn: issuanceService.getAssetTypes,
+  });
+  const invalidDateRange = Boolean(filters.date_from && filters.date_to && filters.date_from > filters.date_to);
+  const legacyStatus = ['partially_returned', 'fully_returned'].includes(statusFilter);
+
   const { data: issuanceData, isLoading, isError, isFetching } = useQuery({
-    queryKey: ['issuances', { statusFilter, typeFilter, page }],
+    queryKey: ['issuances', filters],
     queryFn: () => issuanceService.listPaginated({
-      status_filter: statusFilter !== 'all' ? statusFilter : undefined,
+      status_filter: legacyStatus ? statusFilter : undefined,
+      return_status: legacyStatus ? 'all' : statusFilter,
+      zone_id: filters.zone_id !== 'all' ? filters.zone_id : undefined,
+      region_id: filters.region_id !== 'all' ? filters.region_id : undefined,
+      asset_type_id: filters.asset_type_id !== 'all' ? filters.asset_type_id : undefined,
+      date_from: filters.date_from || undefined,
+      date_to: filters.date_to || undefined,
       issued_to_type: typeFilter !== 'all' ? typeFilter : undefined,
       page,
       page_size: 50,
     }),
-    placeholderData: previousData => previousData,
+    enabled: !invalidDateRange,
     staleTime: 30_000,
   });
   const issuances = issuanceData?.issuances || [];
@@ -95,7 +130,6 @@ const IssuancesPage = () => {
     });
   };
 
-  const today = new Date().toISOString().split('T')[0];
   const overdueCount = issuances.filter(i => i.is_overdue).length;
 
   return (
@@ -112,15 +146,38 @@ const IssuancesPage = () => {
         )}
       </div>
 
-      <div className="flex flex-col sm:flex-row gap-3">
+      <div className="flex flex-wrap items-center gap-3">
+        <Select value={filters.zone_id} onValueChange={value => setFilters({ zone_id: value, region_id: 'all', page: '1' })}>
+          <SelectTrigger aria-label="Zone" className="w-full sm:w-[180px]"><SelectValue placeholder="Zone" /></SelectTrigger>
+          <SelectContent>
+            <SelectItem value="all">All Zones</SelectItem>
+            {zones.map(zone => <SelectItem key={zone.id} value={zone.id}>{zone.zone_name}</SelectItem>)}
+          </SelectContent>
+        </Select>
+        <Select value={filters.region_id} disabled={filters.zone_id === 'all'} onValueChange={value => setFilters({ region_id: value, page: '1' })}>
+          <SelectTrigger aria-label="Region" className="w-full sm:w-[180px]"><SelectValue placeholder="Region" /></SelectTrigger>
+          <SelectContent>
+            <SelectItem value="all">All Regions</SelectItem>
+            {regions.map(region => <SelectItem key={region.id} value={region.id}>{region.region_name}</SelectItem>)}
+          </SelectContent>
+        </Select>
+        <Select value={filters.asset_type_id} onValueChange={value => setFilters({ asset_type_id: value, page: '1' })}>
+          <SelectTrigger aria-label="Asset Type" className="w-full sm:w-[180px]"><SelectValue placeholder="Asset Type" /></SelectTrigger>
+          <SelectContent>
+            <SelectItem value="all">All Asset Types</SelectItem>
+            {assetTypes.map(type => <SelectItem key={type.id} value={type.id}>{type.type_name}</SelectItem>)}
+          </SelectContent>
+        </Select>
         <Select value={statusFilter} onValueChange={value => setFilters({ status: value, page: '1' })}>
           <SelectTrigger className="w-full sm:w-[200px]"><SelectValue placeholder="Status" /></SelectTrigger>
           <SelectContent>
             <SelectItem value="all">All Statuses</SelectItem>
             <SelectItem value="active">Active</SelectItem>
             <SelectItem value="partially_returned">Partially Returned</SelectItem>
-            <SelectItem value="fully_returned">Fully Returned</SelectItem>
+            <SelectItem value="returned">Returned</SelectItem>
+            {statusFilter === 'fully_returned' && <SelectItem value="fully_returned">Fully Returned</SelectItem>}
             <SelectItem value="lost">Lost</SelectItem>
+            <SelectItem value="absconded">Absconded</SelectItem>
           </SelectContent>
         </Select>
         <Select value={typeFilter} onValueChange={value => setFilters({ issued_to_type: value, page: '1' })}>
@@ -131,6 +188,14 @@ const IssuancesPage = () => {
             <SelectItem value="site">Site</SelectItem>
           </SelectContent>
         </Select>
+        <label className="text-sm text-slate-600">From
+          <Input aria-label="Issue date from" type="date" value={filters.date_from} max={filters.date_to || undefined}
+            onChange={event => setFilters({ date_from: event.target.value, page: '1' })} />
+        </label>
+        <label className="text-sm text-slate-600">To
+          <Input aria-label="Issue date to" type="date" value={filters.date_to} min={filters.date_from || undefined}
+            onChange={event => setFilters({ date_to: event.target.value, page: '1' })} />
+        </label>
         {hasActiveFilters && (
           <Button variant="ghost" onClick={clearFilters} className="text-gray-500">
             Clear Filters
@@ -138,7 +203,26 @@ const IssuancesPage = () => {
         )}
       </div>
 
-      {isLoading ? (
+      {(zonesError || regionsError || assetTypesError) && <p role="alert" className="text-sm text-red-600">Some filter options could not be loaded. Please reload to try again.</p>}
+      <div className="grid grid-cols-2 lg:grid-cols-4 gap-4" aria-busy={isFetching}>
+        {[
+          ['Total Issued', 'total_issued'], ['Outstanding', 'total_outstanding'],
+          ['Returned', 'total_returned'], ['Value Outstanding (TZS)', 'total_value_outstanding'],
+        ].map(([label, key]) => (
+          <Card key={key}><CardContent className="pt-5">
+            <p className="text-sm text-slate-500">{label}</p>
+            <p className="text-2xl font-semibold text-slate-900">
+              {issuanceData?.summary && !invalidDateRange && !isError
+                ? Number(issuanceData.summary[key]).toLocaleString('en-TZ', key === 'total_value_outstanding' ? { minimumFractionDigits: 2, maximumFractionDigits: 2 } : {})
+                : '—'}
+            </p>
+          </CardContent></Card>
+        ))}
+      </div>
+
+      {invalidDateRange ? (
+        <p role="alert" className="text-red-600">Date from must be on or before date to.</p>
+      ) : isLoading ? (
         <div className="flex items-center justify-center py-12"><Loader2 className="w-8 h-8 animate-spin text-slate-400" /></div>
       ) : isError ? (
         <Card><CardContent className="py-12 text-center text-red-600">Failed to load issuances</CardContent></Card>
@@ -156,6 +240,8 @@ const IssuancesPage = () => {
                 <TableHead>Item</TableHead>
                 <TableHead>Issued To</TableHead>
                 <TableHead>Type</TableHead>
+                <TableHead>Zone</TableHead>
+                <TableHead>Region</TableHead>
                 <TableHead className="text-right">Qty</TableHead>
                 <TableHead className="text-right">Returned</TableHead>
                 <TableHead>Issue Date</TableHead>
@@ -175,6 +261,8 @@ const IssuancesPage = () => {
                     </TableCell>
                     <TableCell>{iss.issued_to_name}</TableCell>
                     <TableCell className="capitalize text-slate-600">{iss.issued_to_type}</TableCell>
+                    <TableCell>{iss.zone_name || '—'}</TableCell>
+                    <TableCell>{iss.region_name || '—'}</TableCell>
                     <TableCell className="text-right">{iss.quantity_issued}</TableCell>
                     <TableCell className="text-right">{iss.quantity_returned}</TableCell>
                     <TableCell className="text-slate-600">{iss.issue_date}</TableCell>
@@ -209,7 +297,7 @@ const IssuancesPage = () => {
             <Button
               variant="outline"
               size="sm"
-              onClick={() => setFilter('page', String(Math.max(1, page - 1)))}
+              onClick={() => setFilters({ page: String(Math.max(1, page - 1)) })}
               disabled={page <= 1 || isFetching}
             >
               Previous
@@ -220,7 +308,7 @@ const IssuancesPage = () => {
             <Button
               variant="outline"
               size="sm"
-              onClick={() => setFilter('page', String(Math.min(totalPages, page + 1)))}
+              onClick={() => setFilters({ page: String(Math.min(totalPages, page + 1)) })}
               disabled={page >= totalPages || isFetching}
             >
               Next

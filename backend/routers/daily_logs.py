@@ -1,10 +1,10 @@
 """Two-shift daily log API."""
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from typing import List, Optional
 from uuid import UUID
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, field_validator
-from sqlalchemy import select
+from sqlalchemy import select, func, true
 from sqlalchemy.ext.asyncio import AsyncSession
 from db.dependencies import get_db
 from middleware.zone_scope import get_zone_ids_for_user
@@ -170,26 +170,111 @@ async def submit_log(body:DailyLogCreate, db:AsyncSession=Depends(get_db), token
     await db.commit(); await db.refresh(log)
     return await build_detail(log,db,"Log exists, updating..." if existed else None)
 
-async def list_impl(db,token_data,zone_id=None,site_id=None,log_date=None,date_from=None,date_to=None,log_status=None):
-    org,user,role=UUID(token_data["org_id"]),UUID(token_data["sub"]),token_data.get("role",""); q=select(DailyLog).where(DailyLog.org_id==org); allowed=await get_zone_ids_for_user(user,role,org,db)
-    if allowed is not None:q=q.where(DailyLog.zone_id.in_(allowed))
-    if zone_id:q=q.where(DailyLog.zone_id==zone_id)
-    if site_id:q=q.where(DailyLog.site_id==site_id)
-    if log_date:q=q.where(DailyLog.log_date==log_date)
-    if date_from:q=q.where(DailyLog.log_date>=date_from)
-    if date_to:q=q.where(DailyLog.log_date<=date_to)
-    if log_status:q=q.where(DailyLog.log_status!="complete" if log_status=="pending" else DailyLog.log_status==log_status)
-    logs=(await db.execute(q.order_by(DailyLog.log_date.desc()))).scalars().all(); sites,zones,users=await maps_for(db,logs); result=[]
-    for log in logs:
-        rows=(await db.execute(select(DailyLogAttendance).where(DailyLogAttendance.log_id==log.id))).scalars().all(); inc=(await db.execute(select(DailyLogIncident).where(DailyLogIncident.log_id==log.id))).scalars().all(); ms,es=summary(rows,"morning"),summary(rows,"evening")
-        result.append({"id":log.id,"site_id":log.site_id,"site_name":getattr(sites.get(log.site_id),"site_name",None),"zone_id":log.zone_id,"zone_name":getattr(zones.get(log.zone_id),"zone_name",None),"log_date":log.log_date,"submission_time":log.submission_time,"overall_status":log.overall_status,"log_status":log.log_status,"morning_submitted":log.morning_submitted,"evening_submitted":log.evening_submitted,"submitted_by_name":users.get(log.submitted_by),"present_count":ms["present"]+es["present"],"total_guards":len(rows),"incident_count":len(inc)})
-    return result
+class DailyLogListSummary(DailyLogSummary):
+    region_name: Optional[str] = None
+    guard_count: int = 0
+    morning_present: int = 0
+    evening_present: int = 0
 
-@router.get("/sites/{site_id}",response_model=List[DailyLogSummary])
-async def site_logs(site_id:UUID,date_from:Optional[date]=None,date_to:Optional[date]=None,db:AsyncSession=Depends(get_db),token_data:dict=Depends(get_token_data)): return await list_impl(db,token_data,site_id=site_id,date_from=date_from,date_to=date_to)
 
-@router.get("",response_model=List[DailyLogSummary])
-async def all_logs(zone_id:Optional[UUID]=None,site_id:Optional[UUID]=None,log_date:Optional[date]=None,date_from:Optional[date]=None,date_to:Optional[date]=None,log_status:Optional[str]=None,db:AsyncSession=Depends(get_db),token_data:dict=Depends(get_token_data)): return await list_impl(db,token_data,zone_id,site_id,log_date,date_from,date_to,log_status)
+class DailyLogPage(BaseModel):
+    data: List[DailyLogListSummary]
+    total: int
+    page: int
+    total_pages: int
+
+
+def list_summary_query(logs_query):
+    """Aggregate only selected logs; independent joins avoid child-row multiplication."""
+    from models.auth import User
+
+    logs = logs_query.subquery("selected_logs")
+    dl = logs.c
+    attendance = select(
+        func.count().label("guard_count"),
+        func.count().filter(DailyLogAttendance.morning_status == "present").label("morning_present"),
+        func.count().filter(DailyLogAttendance.evening_status == "present").label("evening_present"),
+    ).where(
+        DailyLogAttendance.log_id == dl.id,
+        DailyLogAttendance.org_id == dl.org_id,
+    ).lateral("attendance_counts")
+    incidents = select(func.count().label("incident_count")).where(
+        DailyLogIncident.log_id == dl.id,
+        DailyLogIncident.org_id == dl.org_id,
+    ).lateral("incident_counts")
+    return select(
+        dl.id, dl.site_id, Site.site_name, dl.zone_id, Zone.zone_name,
+        Region.region_name, dl.log_date, dl.submission_time, dl.overall_status,
+        dl.log_status, dl.morning_submitted, dl.evening_submitted,
+        func.trim(User.first_name + " " + User.last_name).label("submitted_by_name"),
+        attendance.c.guard_count,
+        attendance.c.guard_count.label("total_guards"),
+        attendance.c.morning_present, attendance.c.evening_present,
+        (attendance.c.morning_present + attendance.c.evening_present).label("present_count"),
+        incidents.c.incident_count,
+    ).select_from(logs).outerjoin(
+        Site, (Site.id == dl.site_id) & (Site.org_id == dl.org_id),
+    ).outerjoin(
+        Region, (Region.id == Site.region_id) & (Region.org_id == dl.org_id),
+    ).outerjoin(
+        # Logs retain their historical zone after a region is transferred.
+        Zone, (Zone.id == dl.zone_id) & (Zone.org_id == dl.org_id),
+    ).outerjoin(
+        User, (User.id == dl.submitted_by) & (User.org_id == dl.org_id),
+    ).outerjoin(attendance, true()).outerjoin(incidents, true()).order_by(
+        dl.log_date.desc(), dl.id.desc(),
+    )
+
+
+async def list_impl(db, token_data, zone_id=None, site_id=None, log_date=None,
+                    date_from=None, date_to=None, log_status=None, page=1, limit=None):
+    org, user = UUID(token_data["org_id"]), UUID(token_data["sub"])
+    q = select(DailyLog.__table__).where(DailyLog.org_id == org)
+    allowed = await get_zone_ids_for_user(user, token_data.get("role", ""), org, db)
+    if allowed is not None:
+        q = q.where(DailyLog.zone_id.in_(allowed))
+    if zone_id:
+        q = q.where(DailyLog.zone_id == zone_id)
+    if site_id:
+        q = q.where(DailyLog.site_id == site_id)
+    if log_date:
+        q = q.where(DailyLog.log_date == log_date)
+    if date_from:
+        q = q.where(DailyLog.log_date >= date_from)
+    if date_to:
+        q = q.where(DailyLog.log_date <= date_to)
+    if log_status:
+        q = q.where(DailyLog.log_status != "complete" if log_status == "pending" else DailyLog.log_status == log_status)
+    total = None
+    if limit is not None:
+        total = (await db.execute(select(func.count()).select_from(q.subquery()))).scalar_one()
+    q = q.order_by(DailyLog.log_date.desc(), DailyLog.id.desc())
+    if limit is not None:
+        q = q.limit(limit).offset((page - 1) * limit)
+    rows = (await db.execute(list_summary_query(q))).mappings().all()
+    if limit is None:
+        return rows
+    return {"data": rows, "total": total, "page": page, "total_pages": (total + limit - 1) // limit}
+
+
+@router.get("/sites/{site_id}", response_model=List[DailyLogSummary])
+async def site_logs(site_id: UUID, date_from: Optional[date] = None, date_to: Optional[date] = None,
+                    db: AsyncSession = Depends(get_db), token_data: dict = Depends(get_token_data)):
+    # Preserve the complete site-history array consumed by the site detail page.
+    return await list_impl(db, token_data, site_id=site_id, date_from=date_from, date_to=date_to)
+
+
+@router.get("", response_model=DailyLogPage)
+async def all_logs(zone_id: Optional[UUID] = None, site_id: Optional[UUID] = None,
+                   log_date: Optional[date] = None, date_from: Optional[date] = None,
+                   date_to: Optional[date] = None, log_status: Optional[str] = None,
+                   page: int = Query(1, ge=1), limit: int = Query(25, ge=1, le=50),
+                   all_dates: bool = False, db: AsyncSession = Depends(get_db),
+                   token_data: dict = Depends(get_token_data)):
+    if not all_dates and log_date is None and date_from is None and date_to is None:
+        date_from = datetime.now(timezone(timedelta(hours=3))).date() - timedelta(days=30)
+    return await list_impl(db, token_data, zone_id, site_id, log_date, date_from, date_to,
+                           log_status, page, limit)
 
 @router.get("/{log_id}",response_model=DailyLogDetail)
 async def get_log(log_id:UUID,db:AsyncSession=Depends(get_db),token_data:dict=Depends(get_token_data)):

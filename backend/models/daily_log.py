@@ -1,5 +1,5 @@
 """Daily log models for zone manager shift reporting."""
-from sqlalchemy import Column, String, Date, DateTime, ForeignKey, Text, Boolean, UniqueConstraint, func
+from sqlalchemy import Column, String, Date, DateTime, ForeignKey, Text, Boolean, UniqueConstraint, Index, func
 from sqlalchemy.orm import relationship
 from sqlalchemy.dialects.postgresql import UUID
 from models.base import BaseModel
@@ -24,7 +24,13 @@ class DailyLog(BaseModel):
 
     attendance = relationship("DailyLogAttendance", back_populates="log", cascade="all, delete-orphan")
     incidents = relationship("DailyLogIncident", back_populates="log", cascade="all, delete-orphan")
-    __table_args__ = (UniqueConstraint("org_id", "site_id", "log_date", name="uq_daily_logs_org_site_date"),)
+    __table_args__ = (
+        UniqueConstraint("org_id", "site_id", "log_date", name="uq_daily_logs_org_site_date"),
+        Index("ix_daily_logs_org_log_date", "org_id", log_date.desc()),
+        Index("ix_daily_logs_org_site_log_date", "org_id", "site_id", log_date.desc()),
+        Index("ix_daily_logs_org_zone_log_date", "org_id", "zone_id", log_date.desc()),
+        Index("ix_daily_logs_org_log_status", "org_id", "log_status"),
+    )
 
 
 class DailyLogAttendance(BaseModel):

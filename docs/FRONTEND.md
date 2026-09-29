@@ -1,0 +1,342 @@
+---
+last_updated: 2026-09-29
+generated_by: codebase analysis
+status: auto-generated — keep in sync when making changes
+---
+
+# Frontend Reference
+
+React 19 SPA built with Vite 6. Source in `frontend/src/`. Entry `src/main.jsx` →
+`QueryClientProvider` → `App.js` (`AuthProvider` → `BrowserRouter` → `Routes`, plus sonner `<Toaster />`).
+
+Build quirks (`frontend/vite.config.js`):
+- A custom plugin (`treat-js-files-as-jsx`) runs esbuild with the `jsx` loader on every `.js` file under
+  `/src/` — **pages and most components are `.js` files containing JSX**. Newer shared components use
+  `.jsx`. Both work.
+- Alias `@` → `src/` (also in `jsconfig.json`). Code mixes `@/…` and relative `../` imports.
+- There is no `vite.config.ts`, `main.tsx` or TypeScript anywhere.
+
+## Routing
+
+Defined in `src/App.js` (React Router v7). All routes except `/login` and `/forgot-password` are
+nested under a layout route: `<ProtectedRoute><DashboardLayout /></ProtectedRoute>` (sidebar + header +
+`<Outlet/>`). `ProtectedRoute` only checks that an access token exists (shows a spinner while
+`AuthContext.loading`); **no route checks roles** — role restrictions are UI-level (sidebar/buttons) and
+backend-level.
+
+| Path | Component | Notes |
+|---|---|---|
+| `/login` | `Login` | public |
+| `/forgot-password` | `ForgotPassword` | public; backend endpoint is a placeholder |
+| `/dashboard` | `Dashboard` | renders `ZoneManagerDashboard` when `user.role === 'zone_manager'` |
+| `/employees` | `EmployeeList` | |
+| `/employees/new` | `EmployeeCreate` | |
+| `/employees/:id` | `EmployeeDetail` | 9 tabs |
+| `/clients` | `ClientList` | |
+| `/clients/new` | `ClientDetail` | create mode (`id === 'new'`) |
+| `/clients/:id` | `ClientDetail` | view/edit mode |
+| `/sites` | `SiteList` | |
+| `/sites/new` | `SiteDetail` | create mode |
+| `/sites/:id` | `SiteDetail` | tabs: info, guards, daily-logs; deactivation workflow |
+| `/store` | `StorePage` | |
+| `/inventory` | `InventoryList` | |
+| `/inventory/new` | `InventoryCreate` | |
+| `/inventory/:id` | `InventoryDetail` | modals: edit, receive, issue (site only), writeoff, adjust |
+| `/inventory/guard-kit` | `GuardKitPage` | static segment outranks `/inventory/:id` in RR v7 |
+| `/issuances` | `IssuancesPage` | |
+| `/write-offs` | `WriteOffRegister` | |
+| `/asset-types` | `AssetTypesPage` | |
+| `/payroll` | `PayrollList` | |
+| `/payroll/new` | `PayrollCreate` | tabs: single, bulk |
+| `/payroll/:id` | `PayrollDetail` | |
+| `/invoices` | `InvoiceList` | |
+| `/invoices/new` | `InvoiceCreate` | |
+| `/invoices/:id` | `InvoiceDetail` | print via popup window |
+| `/zones` | `ZoneList` | |
+| `/zones/new` | `ZoneDetail` | create mode |
+| `/zones/:id` | `ZoneDetail` | |
+| `/regions` | `RegionList` | |
+| `/regions/new` | `RegionDetail` | create mode |
+| `/regions/:id` | `RegionDetail` | transfer to another zone |
+| `/users` | `UsersPage` | content gated to admin/director |
+| `/allocations` | `AllocationsPage` | |
+| `/daily-logs` | `DailyLogsPage` | |
+| `/daily-logs/new` | `SubmitDailyLogPage` | query params `site_id`, `date`, `shift` prefill |
+| `/daily-logs/:id` | `DailyLogDetailPage` | |
+| `/reports/employees` | `EmployeeReportPage` | `?contractExpiry=7|30` prefills filter |
+| `/reports/employees/results` | `EmployeeReportResultsPage` | reads filters from `location.state` |
+| `/settings` | inline `PlaceholderPage` | "will be implemented in the next phase" |
+| `/` | `<Navigate to="/dashboard">` | |
+| `*` | `<Navigate to="/dashboard">` | |
+
+Not routed (dead): `pages/AssetList.js`, `pages/AssetDetail.js` (legacy `/assets` module).
+
+Sidebar (`components/layout/Sidebar.js`) nav items and visibility:
+- Top: Dashboard, Employees, Clients, Sites, Zones*, Regions*, Allocations, Daily Logs, Reports.
+- "Assets" collapsible group: Store*, Inventory, Issuances, Write-off Register*, Asset Types*, Guard Kit*.
+- Bottom: Payroll*, Invoices*; Users (only `admin`/`director`, via `USER_MANAGEMENT_ROLES`); Settings*.
+- `*` = hidden from `zone_manager`. All other roles see everything (the `allAccess` flag is `true` for all items).
+
+## State Management
+
+### Auth — `src/context/AuthContext.js`
+- State: `user`, `organization`, `loading`, `error`. Exposed via `useAuth()` along with `login(email,
+  password, rememberMe)`, `logout()`, `forgotPassword(email)`, `isAuthenticated` (=`Boolean(localStorage
+  access_token)`), `api`, `apiBaseUrl`.
+- On mount: registers the axios 401 handler, then if a token exists calls `GET /auth/me` and
+  `GET /organization`; merges JWT claims (decoded client-side with `utils/jwt.decodeJwt`) as fallback for
+  `role`/`org_id`. Any failure → `resetAuthState()` (clears tokens, user, org).
+- `login` stores `access_token` + `refresh_token` in **localStorage** (keys `access_token`,
+  `refresh_token`), sets user, fetches organization, applies org theme.
+- Org theming: sets CSS variable `--org-accent-color` on `<html>` from `organization.accent_color`
+  (reset to `#3B82F6` on logout).
+- `user.role` is the role string (`admin` | `director` | `hr` | `zone_manager` | legacy values).
+
+### Server state — React Query (`src/lib/queryClient.js`)
+Global defaults:
+```js
+queries:   { staleTime: 5 * 60 * 1000, gcTime: 10 * 60 * 1000, retry: 1,
+             refetchOnWindowFocus: false, refetchOnMount: false }
+mutations: { retry: 1 }
+```
+Implications: data is considered fresh for 5 minutes and is **not** refetched on remount — freshness
+after writes depends entirely on `invalidateQueries` in mutation `onSuccess`. Mutations are retried
+once on failure (note: non-idempotent POSTs can be sent twice on network errors).
+
+Per-query overrides in use: `staleTime: 30_000` (IssuancesPage, SiteDetail client search),
+`staleTime: 60_000` (ZoneManagerDashboard), `staleTime: 0` (report results),
+`placeholderData: previousData => previousData` (IssuancesPage — v5 replacement for
+`keepPreviousData`), `refetchInterval: 30000` (notification bell), `enabled:` flags for conditional
+fetches.
+
+Query key conventions (not centralized — keys are inline arrays):
+- Lists: `['<resource>', { ...filters }]` e.g. `['employees', {page, pageSize, search, ...}]`,
+  `['clients', {...}]`, `['sites', {...}]`, `['payroll', {...}]`, `['invoices', {...}]`,
+  `['issuances', {...}]`, `['daily-logs', params]`, `['write-offs', {...}]`.
+- Dropdown/filter data: `['zones', 'filter']`, `['regions', 'filter', zoneFilter]`,
+  `['clients', 'filter']`, `['sites', 'filter']`, `['zones', 'all']` …
+- Details: `['employee', id]`, `['client', id]`, `['site', id]`, `['zone', id]`, `['region', id]`,
+  `['inventory', id]`, `['daily-log', id]`.
+- Detail sub-resources: `['employee', id, 'bank-accounts' | 'referees' | 'next-of-kin' | 'contracts' |
+  'employment-history' | 'documents' | 'employment-periods' | 'allocation-history' | 'transfer-history' |
+  'completion' | 'assets' | 'assets-overview' | 'issued-assets']`, `['site', id, 'guards' | 'daily-logs']`.
+- Invalidation is by prefix, e.g. `invalidateQueries({ queryKey: ['employees'] })`.
+
+### URL state — `useFilterState`
+List-page filters and page number live in the URL query string (see Key Hooks). Pages define a
+`FILTER_DEFAULTS` object; values are always strings (`page: '1'`, `status: 'all'`).
+
+### Local state
+Everything else (forms, modals, edit mode, validation errors) is `useState` inside the page component.
+No global store. `sessionStorage` is used once (`contractExpiryDismissed` banner flag in EmployeeList).
+
+## API Integration
+
+### `src/lib/api.js`
+- `API_BASE_URL` = `import.meta.env.VITE_API_URL` → else `process.env.REACT_APP_BACKEND_URL`/`VITE_API_URL`
+  (only if `process` exists) → else `http://localhost:8000`; trailing slash stripped.
+- `api = axios.create({ baseURL: `${API_BASE_URL}/api` })`.
+- Request interceptor: adds `Authorization: Bearer <localStorage.access_token>` when present.
+- Response interceptor:
+  - **401** → `clearTokens()` then the registered `unauthorizedHandler` (AuthContext: reset state +
+    `window.location.assign('/login')`). No token refresh attempt.
+  - **≥500** → `toast.error(detail || 'Server error')` globally (pages may toast again).
+  - Always re-rejects the error.
+- Exports: `ACCESS_TOKEN_KEY`, `REFRESH_TOKEN_KEY`, `API_BASE_URL`, `getAccessToken`,
+  `getRefreshToken`, `storeTokens`, `clearTokens`, `setUnauthorizedHandler`, `getErrorMessage`, default `api`.
+
+### Error display
+- `utils/errors.formatApiError(error, fallback)` — handles string `detail` and FastAPI 422 arrays.
+  Used in most mutations: `onError: (e) => toast.error(formatApiError(e, 'Failed to …'))`.
+- Some older pages use `error?.response?.data?.detail` inline.
+- Query errors render an inline red `<Card>` message; there are no error boundaries.
+
+### Service layer — `src/services/`
+- One module per backend router, default-exporting an object of async functions.
+- `serviceFactory.createCrudService(resource, listKey)` gives `getAll(params)` (→
+  `unwrapListResponse`), `getById`, `create`, `update` (PUT), `delete`. Used by employee, client, site,
+  payroll, invoice, user and (dead) asset services, which spread it and add extra methods.
+- Newer services are plain objects returning `r.data` directly (inventory, issuance, guardKit,
+  assetType, store, writeOff, notification, dailyLog, allocation, dashboard, report, storage, zone,
+  region).
+- `utils/response.js`: `unwrapListResponse(response, key)` → `{data, total, page, pageSize,
+  totalPages}`; `unwrapSingleResponse(response)` → `response.data.data || response.data`.
+- Zones/regions services return plain arrays — guard with `Array.isArray()`.
+- Some pages still call `api` directly instead of a service: `PayrollCreate`, `PayrollDetail`,
+  `InvoiceCreate`, `InvoiceDetail` (and dead `AssetDetail`).
+
+## Key Hooks
+
+| Hook | File | What it does |
+|---|---|---|
+| `useFilterState(defaults)` | `hooks/useFilterState.js` | Reads/writes filter values in the URL via `useSearchParams` (`replace: true`, so filter changes don't create history entries). Returns `{filters, setFilter(key, value), setFilters(updates), clearFilters(), hasActiveFilters}`. Values equal to the default, `''`, `null` or `undefined` are removed from the URL. Only keys present in `defaults` are read. Used by 11 list pages. |
+| `useZoneScope()` | `hooks/useZoneScope.js` | `{isZoneScoped: role === 'zone_manager', isFullAccess: role in {admin, director, hr}}` — mirrors backend `ALL_ACCESS_ROLES`. Used by DailyLogsPage and EmployeeReportPage to hide zone filters. |
+| `useSubmit(fn, {onSuccess, onError})` | `hooks/useSubmit.js` | Loading-state wrapper for async submits with double-submit guard. **Currently unused** (pages use `useMutation`). |
+| `useAuth()` | `context/AuthContext.js` | Auth state/actions (see above). |
+| `useToast()` / `toast` | `hooks/use-toast.js` | shadcn toast hook. **Not used** — the app uses `toast` from `sonner`. |
+
+There is no `usePermission` hook; role checks are inline (`user?.role === 'zone_manager'`,
+`USER_MANAGEMENT_ROLES.has(user?.role)`, local `Set`s such as `APPROVER_ROLES` in SiteDetail and
+`EXTEND_ALLOWED_ROLES` in EmployeeDetail that duplicate backend constants).
+
+## Component Patterns
+
+### Directory overview
+- `components/ui/` — 47 shadcn/ui components (Radix + Tailwind + `cva`): accordion, alert(-dialog),
+  avatar, badge, button, calendar, card, checkbox, command, dialog, drawer, dropdown-menu, empty-state,
+  form, input, label, pagination, popover, progress, select, sheet, skeleton, sonner, switch, table,
+  tabs, textarea, toast/toaster, tooltip, etc. Config in `frontend/components.json`.
+- `components/layout/` — `DashboardLayout` (fixed 64-px-wide sidebar on `lg`, slide-in drawer on
+  mobile, sticky header, `<main className="p-4 lg:p-6"><Outlet/></main>`), `Sidebar`, `Header`
+  (mobile menu button, non-functional search input, `NotificationBell` dropdown polling every 30 s;
+  clicking a notification marks it read and navigates to `action_url`).
+- `components/common/` — `LoadingButton` (Button + spinner, disabled while loading; used in
+  EmployeeDetail, GuardKitPage), `DeleteButton` (two-step confirm; unused).
+- `components/forms/labeled-fields.jsx` — `LabeledInputField`, `LabeledTextareaField`,
+  `LabeledSelectField` (label + control + red error text); used only in EmployeeDetail.
+- `components/EmployeeAutocomplete.jsx` — cmdk combobox over a preloaded employee array (search by
+  name / employee_id / guard_no, optional "none" option). Used in PayrollCreate, UsersPage, ZoneDetail.
+- `components/employees/ProfileCompletionWidget.jsx` — circular progress + expandable 8-section
+  breakdown; exports `SECTION_TAB_MAP`, `getTabCompletionPercent`, `TabStatusIcon` used by EmployeeDetail
+  tab headers.
+- `components/ProtectedRoute.js`.
+
+### Forms
+- Hand-rolled controlled forms: `const [formData, setFormData] = useState(emptyForm)`,
+  `updateField(field, value)` clears that field's error, `validateForm()` builds an `errors` object and
+  returns boolean, then `saveMutation.mutate(payload)`. **react-hook-form/zod are installed but unused.**
+- Client-side validation duplicates backend rules: Tanzanian phone regex
+  `/^(\+255|0)[67]\d{8}$/`, email regex, required fields.
+- Empty strings are converted to `null` before sending (`cleanPayload` / `normalizePayload`).
+- Detail pages double as create pages: `const isCreate = id === 'new' || !id;` → `editing` starts true;
+  create → `navigate('/<resource>/<newId>')` on success.
+- Save buttons show `Loader2` + "Saving..." while `mutation.isPending`.
+
+### Modals
+- Mostly **hand-rolled overlays** (`fixed inset-0 bg-black/50 …` divs toggled by `useState`) —
+  EmployeeDetail (offboard 3-step wizard, rehire, return, photo, upload, extend, terminate), SiteDetail
+  (assign, transfer, remove, request/approve/reject deactivation), InventoryDetail (`modal` state
+  string: edit | receive | issue | writeoff | adjust).
+- shadcn `Dialog` in GuardKitPage and UsersPage; shadcn `AlertDialog` for delete confirmation in
+  PayrollDetail and InvoiceDetail. `window.confirm` in AssetTypesPage, GuardKitPage, EmployeeDetail
+  (documents).
+- ClientDetail and SiteDetail **delete immediately without confirmation**.
+
+### Loading states
+- Page-level: centered `<Loader2 className="w-8 h-8 animate-spin text-slate-400" />` while
+  `isLoading`.
+- Inline/section: small spinners, or pulse placeholders (`h-10 bg-slate-100 rounded animate-pulse`)
+  in ClientDetail sites table.
+- shadcn `Skeleton` is used only in EmployeeReportResultsPage.
+- Empty states: dashed-border `Card` with a lucide icon, title, hint and a primary action button.
+
+### Errors & notifications
+- `toast.success(...)` / `toast.error(formatApiError(...))` from `sonner` after every mutation.
+- Global 5xx toast from the axios interceptor.
+
+### Lists
+- shadcn `Table` inside `bg-white rounded-lg border` wrapper; rows clickable (`navigate` to detail).
+- Pagination: manual Prev/Next buttons with "Page X of Y", driven by `filters.page` in the URL
+  (shadcn `pagination` component is unused). Page sizes vary per page (e.g. clients 10).
+- Search inputs debounced 300 ms with `useEffect` + `setTimeout` (ClientList, EmployeeList).
+- Status badges via local `statusColors` maps (Tailwind `bg-*-100 text-*-700 border-*-200`).
+
+### Styling conventions
+- Tailwind utility classes; primary color hard-coded as `bg-[#0F172A] hover:bg-slate-800`
+  (slate-900). Font Inter (Google Fonts, weight 600 in `index.html`).
+- Page wrapper `<div className="space-y-6">`, header `text-2xl font-bold tracking-tight text-slate-900`
+  + `text-slate-500 text-sm mt-1` subtitle.
+- Many elements carry `data-testid` attributes (from emergent.sh test tooling).
+- Currency: `formatTZS(amount)` → `TZS 1,234,567` (`utils/currency.js`); some pages format inline.
+- Dates: `toLocaleDateString('en-GB', …)` or default locale; date inputs use native
+  `<input type="date">` and default to `new Date().toISOString().split('T')[0]` (UTC date).
+
+### Naming conventions
+- Pages: `PascalCase.js` (`EmployeeDetail.js`, `DailyLogsPage.js` — suffix `Page` is inconsistent).
+- Newer shared components: `PascalCase.jsx`; shadcn: `kebab-case.jsx`.
+- Services: `camelCaseService.js` default-exporting a `camelCaseService` object.
+- Hooks: `useCamelCase.js` (shadcn's `use-toast.js` is kebab-case).
+- Constants: `SCREAMING_SNAKE_CASE` exports in `constants/`.
+
+## Pages Index
+
+| Page component | Route | What it does | Key API calls | State |
+|---|---|---|---|---|
+| `Login` | `/login` | Email/password form, show-password, remember-me (ignored by backend), link to forgot password; navigates to `/dashboard` | `POST /auth/login`, `GET /organization` (via AuthContext) | local |
+| `ForgotPassword` | `/forgot-password` | Email form; shows success message | `POST /auth/forgot-password` | local |
+| `Dashboard` | `/dashboard` | Admin dashboard: 4 stat cards, recent activity, quick actions, 7-day contract-expiry alert (full-access roles), active users, unassigned guards. Zone managers get `ZoneManagerDashboard` | `GET /dashboard`, `GET /reports/contract-expiry` | RQ |
+| `ZoneManagerDashboard` | (inside `/dashboard`) | Zone summary cards, today's two-shift log status per site with "Submit/Complete" links, allocation gaps, "No Zones Assigned" state | `GET /dashboard/zone-manager` | RQ (staleTime 60 s) |
+| `EmployeeList` | `/employees` | Table with photo, IDs, status, availability, zone/region, kit score, completion %; filters status/availability/zone/region/kit/completion; sort by completion; 30-day contract-expiry banner (dismissable per session) linking to report | `GET /employees`, `GET /zones`, `GET /regions?zone_id`, `GET /reports/contract-expiry` | RQ + URL filters |
+| `EmployeeCreate` | `/employees/new` | Sections: Basic, Contact, Employment; region select | `GET /regions?status_filter=active`, `POST /employees` | local |
+| `EmployeeDetail` | `/employees/:id` | Header (photo upload/refresh/delete, status, offboard/rehire buttons), completion widget, tabs: profile, history (employment periods + previous employers), bank, referees, nextofkin, contracts (create/renew/extend/edit/terminate), assets (kit status + issue form + bulk return/abscond), documents (GCS upload/list/delete), allocation (site history + transfers). 3-step offboard wizard | ~14 queries on mount: employee, regions, bank, referees, NOK, issued-assets, assets, assets-overview, contracts, employment-history, documents, employment-periods, allocation history, transfers, completion; mutations to employees/*, contracts/*, storage endpoints | RQ + large local state |
+| `ClientList` | `/clients` | Paginated table (10/page), search, status filter | `GET /clients` | RQ + URL filters |
+| `ClientDetail` | `/clients/new`, `/clients/:id` | View/edit client; sites table with summary counts and "Add Site" (`/sites/new?client_id=`) | `GET /clients/:id`, `GET /clients/:id/sites`, `POST/PUT/DELETE /clients` | RQ + local form |
+| `SiteList` | `/sites` | Paginated table; filters search/client/status/zone→region | `GET /sites`, `GET /clients`, `GET /zones`, `GET /regions` | RQ + URL filters |
+| `SiteDetail` | `/sites/new`, `/sites/:id` | Site form (client combobox with server search ≥2 chars, region select), tabs: info, guards (assign/transfer/remove), daily-logs; deactivation request/approve/reject/reactivate banners & modals | `GET /sites/:id`, `GET /clients?search`, `GET /regions`, `GET /allocations/sites/:id/guards`, `GET /allocations/available-guards`, `GET /sites?page_size=200`, `GET /daily-logs/sites/:id`, site + allocation mutations | RQ + local |
+| `StorePage` | `/store` | Store info + summary totals; edit form | `GET/PATCH /store` | RQ |
+| `InventoryList` | `/inventory` | Items table with counts/value; filter by type/status; "Add" hidden for ZM | `GET /inventory`, `GET /asset-types` | RQ + URL filters |
+| `InventoryCreate` | `/inventory/new` | New item form incl. inline "new asset type" | `GET/POST /asset-types`, `POST /inventory` | RQ + local |
+| `InventoryDetail` | `/inventory/:id` | Item stats, transactions ledger, issuances list; modals edit/receive/issue-to-site/write-off/adjust (all hidden for ZM) | `GET /inventory/:id`, `/transactions`, `/issuances`, `GET /sites`, `POST /issuances`, `POST /inventory/:id/{receive,write-off,adjust}`, `PATCH` | RQ + local |
+| `IssuancesPage` | `/issuances` | Paginated issuance list with status/type filters, overdue flag, return modal | `GET /issuances/paginated`, `POST /issuances/:id/return` | RQ (`placeholderData`) + URL filters |
+| `WriteOffRegister` | `/write-offs` | Write-off table with total value; filters reason/date range | `GET /write-offs` | RQ + URL filters |
+| `AssetTypesPage` | `/asset-types` | CRUD table for asset types | `/asset-types` CRUD | RQ |
+| `GuardKitPage` | `/inventory/guard-kit` | "Standard Guard Kit" table; add item dialog; required toggle; delete | `GET /guard-kit`, `GET /inventory`, guard-kit mutations | RQ |
+| `PayrollList` | `/payroll` | Paginated payroll table; filters month/status/zone | `GET /payroll`, `GET /zones` | RQ + URL filters |
+| `PayrollCreate` | `/payroll/new` | Tabs: single entry (employee autocomplete → prefills base salary from active contract) and bulk entry (grid of active employees) | `GET /employees?page_size=100&status_filter=active`, `GET /employees/:id/active-contract`, `GET /zones`, `POST /payroll`, `POST /payroll/bulk` | local (direct `api` calls) |
+| `PayrollDetail` | `/payroll/:id` | View/edit; Approve (draft→approved), Mark Paid (approved→paid), Delete (draft, AlertDialog) | `GET/PUT/DELETE /payroll/:id` | local (direct `api`) |
+| `InvoiceList` | `/invoices` | Paginated invoices; filters client/status/month | `GET /invoices`, `GET /clients` | RQ + URL filters |
+| `InvoiceCreate` | `/invoices/new` | Client select → active sites of client; line items grouped by site; live totals | `GET /clients?page_size=100`, `GET /sites?client_id&status_filter=active`, `POST /invoices` | local (direct `api`) |
+| `InvoiceDetail` | `/invoices/:id` | View/edit items; status buttons (draft→sent, sent→paid/overdue, overdue→paid); delete draft; Print/Download builds an HTML invoice with org bank details in a popup and calls `print()` | `GET /invoices/:id`, `GET /organization`, `PUT /invoices/:id`, `PUT /invoices/:id/status`, `DELETE` | local (direct `api`) |
+| `ZoneList` | `/zones` | Zones table with counts and managers; status filter | `GET /zones` | RQ + URL filters |
+| `ZoneDetail` | `/zones/new`, `/zones/:id` | Zone form, regions list, zone managers (employees titled "Zone Manager") | `/zones` CRUD, `/zones/:id/managers`, `GET /regions?zone_id`, `GET /employees` | RQ |
+| `RegionList` | `/regions` | Regions table; filters zone/status | `GET /regions`, `GET /zones` | RQ + URL filters |
+| `RegionDetail` | `/regions/new`, `/regions/:id` | Region form, employees/sites lists, transfer history, "Transfer Region to Another Zone" | `/regions` CRUD, `POST /regions/:id/transfer`, `GET /zones` | RQ |
+| `UsersPage` | `/users` | Users table with search/role/status filters; create/edit dialog with role, linked employee (autocomplete of active employees not linked elsewhere), zone multi-select for zone_manager | `GET /users?page_size=100`, `POST/PUT /users`, `GET/POST /users/:id/zones`, `GET /employees`, `GET /zones` | RQ + local |
+| `AllocationsPage` | `/allocations` | Pick a zone → per-site guard lists and counts; available guards panel | `GET /zones`, `GET /allocations/zones/:id/overview`, `GET /allocations/available-guards` | RQ + URL filter |
+| `DailyLogsPage` | `/daily-logs` | Card list of logs (site, zone, date, morning/evening ✓/✗, present/total, incidents, submitter, "Complete Log"); filters status/zone(full-access only)/site/date range | `GET /daily-logs` (unpaginated), `GET /zones`, `GET /sites` | RQ + URL filters |
+| `SubmitDailyLogPage` | `/daily-logs/new` | Site + date → checks existing log; shift toggle; per-guard shift assignment + status + notes; incidents; "Save <shift> Shift" | `GET /sites`, `GET /allocations/sites/:id/guards`, `GET /daily-logs/check`, `POST /daily-logs` | RQ + local |
+| `DailyLogDetailPage` | `/daily-logs/:id` | Morning/evening shift cards with attendance tables and summaries, incidents, "Complete <missing> Shift" | `GET /daily-logs/:id` | RQ |
+| `EmployeeReportPage` | `/reports/employees` | Filter builder (zones/regions/sites/clients/statuses/contract expiry/disciplinary/assets) + field-group toggles + preview; navigates to results with state | `GET /zones`, `/regions`, `/sites`, `/clients`, `POST /reports/employees` (preview) | RQ + local |
+| `EmployeeReportResultsPage` | `/reports/employees/results` | Full report table, Export CSV (client-side Blob), Print (`window.print()`); redirects back if no state | `POST /reports/employees` | RQ (staleTime 0) |
+| `AssetList` / `AssetDetail` | — (unrouted) | Legacy per-asset module | `/assets` (unregistered) | dead |
+
+## Services Index
+
+| Service file | Endpoints called |
+|---|---|
+| `allocationService.js` | `GET /allocations/available-guards`, `POST /allocations/sites/:siteId/allocate`, `POST /allocations/employees/:employeeId/transfer`, `DELETE /allocations/sites/:siteId/allocations/:employeeId`, `GET /allocations/sites/:siteId/guards`, `GET /allocations/employees/:employeeId/history`, `GET /allocations/employees/:employeeId/transfers`, `GET /allocations/zones/:zoneId/overview` |
+| `assetService.js` | *(dead)* CRUD `/assets`, `GET /assets/:id/issuances`, `POST /assets/:id/issue`, `PUT /assets/issuances/:id/return` |
+| `assetTypeService.js` | `GET/POST /asset-types`, `PATCH/DELETE /asset-types/:id` |
+| `clientService.js` | CRUD `/clients` (factory), `GET /clients/:id/sites` |
+| `dailyLogService.js` | `POST /daily-logs`, `GET /daily-logs`, `GET /daily-logs/:id`, `GET /daily-logs/check`, `GET /daily-logs/sites/:siteId` |
+| `dashboardService.js` | `GET /dashboard`, `GET /dashboard/zone-manager` |
+| `employeeService.js` | CRUD `/employees` (factory, with `normalizeEmployee` adding `full_name`, `address`, `date_joined`, `date_left`, `id_number`, and `mapEmployeePayload` for create/update); `POST /employees/:id/upload-photo` (legacy, unused); bank-accounts, referees, next-of-kin GET/POST/DELETE; `GET /employees/:id/issued-assets`, `/assets`, `/assets/overview`; `POST /employees/:id/assets/issue`, `/assets/bulk-return`; `GET /employees/:id/contracts`, `/active-contract`; `POST /contracts`, `PATCH /contracts/:id`, `POST /contracts/:id/terminate`, `/renew`, `/extend`, `POST /contracts/run-expiry-check`; legacy `saveContract` (POST/PUT `/employees/:id/contracts`) and `deleteContract` (unused); employment-history GET/POST/DELETE; `GET /employees/:id/documents`; legacy `uploadDocument` → `POST /employees/:id/upload-document` (broken endpoint, unused); `DELETE /employees/:id/documents/:docId`; `POST /employees/:id/offboard`, `/rehire`; `GET /employees/:id/employment-periods`, `/completion` |
+| `guardKitService.js` | `GET/POST /guard-kit`, `PATCH/DELETE /guard-kit/:id` |
+| `inventoryService.js` | `GET/POST /inventory`, `GET/PATCH/DELETE /inventory/:id`, `POST /inventory/:id/receive`, `/write-off`, `/adjust`, `GET /inventory/:id/transactions`, `/issuances` |
+| `invoiceService.js` | CRUD `/invoices` (factory), `PUT /invoices/:id/status` |
+| `issuanceService.js` | `GET /issuances`, `GET /issuances/paginated`, `POST /issuances`, `POST /issuances/:id/return`, `GET /employees/for-issuance` |
+| `notificationService.js` | `GET /notifications`, `GET /notifications/unread-count`, `PATCH /notifications/:id/read`, `PATCH /notifications/read-all` |
+| `paymentService.js` | *(unused)* `GET /invoices/payments` (broken route), `POST /invoices/payments` |
+| `payrollService.js` | CRUD `/payroll` (factory, list key `payrolls`), `POST /payroll/bulk` |
+| `regionService.js` | `GET /regions?zone_id&status_filter`, `GET/PUT/DELETE /regions/:id`, `POST /regions`, `POST /regions/:id/transfer` |
+| `reportService.js` | `POST /reports/employees`, `GET /reports/contract-expiry` |
+| `serviceFactory.js` | `createCrudService(resource, listKey)` |
+| `siteService.js` | CRUD `/sites` (factory), `POST /sites/:id/request-deactivation`, `/approve-deactivation`, `/reject-deactivation`, `/reactivate` |
+| `storageService.js` | `POST/GET/DELETE /employees/:id/photo`, `GET/POST /employees/:id/documents`, `DELETE /employees/:id/documents/:docId`, `GET /files/signed-url` |
+| `storeService.js` | `GET /store`, `PATCH /store` |
+| `userService.js` | CRUD `/users` (factory), `GET/POST /users/:id/zones` |
+| `writeOffService.js` | `GET /write-offs` |
+| `zoneService.js` | `GET /zones?status_filter`, `GET/PUT/DELETE /zones/:id`, `POST /zones`, `POST /zones/:id/managers`, `DELETE /zones/:id/managers/:managerId` |
+
+## Utils & Constants
+
+| File | Exports |
+|---|---|
+| `utils/currency.js` | `formatTZS(amount)` |
+| `utils/errors.js` | `formatApiError(error, fallback)` |
+| `utils/fileSize.js` | `formatFileSize(bytes)` → "512 B" / "24.5 KB" / "2.3 MB" |
+| `utils/jwt.js` | `decodeJwt(token)` — base64url payload decode, no verification |
+| `utils/response.js` | `unwrapListResponse(response, key)`, `unwrapSingleResponse(response)` |
+| `lib/utils.js` | `cn(...classes)` = `twMerge(clsx(...))` |
+| `constants/userRoles.js` | `USER_ROLE_OPTIONS` (admin, director, hr, zone_manager), `USER_ROLE_LABELS` (incl. legacy), `USER_MANAGEMENT_ROLES = Set(['admin','director'])` |
+| `constants/contactOptions.js` | `RELATIONSHIP_OPTIONS` (14), `ID_TYPE_OPTIONS` (5) — must match backend enums |

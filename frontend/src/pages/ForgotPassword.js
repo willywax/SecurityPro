@@ -1,3 +1,4 @@
+import { COMPANY_NAME, COMPANY_MOTTO } from '@/constants/branding';
 import { useState } from 'react';
 import { Link } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext';
@@ -40,7 +41,7 @@ const ForgotPassword = () => {
             <div className="w-10 h-10 bg-[#0F172A] rounded-lg flex items-center justify-center">
               <Shield className="w-5 h-5 text-white" />
             </div>
-            <span className="text-xl font-bold tracking-tight text-slate-900">Lakezone Operation System</span>
+            <div><span className="text-xl font-bold tracking-tight text-slate-900">{COMPANY_NAME}</span><p className="text-sm text-slate-500 mt-1">{COMPANY_MOTTO}</p></div>
           </div>
 
           {!isSubmitted ? (

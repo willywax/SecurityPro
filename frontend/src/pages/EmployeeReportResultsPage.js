@@ -1,3 +1,4 @@
+import { COMPANY_NAME, COMPANY_MOTTO } from '@/constants/branding';
 import { useLocation, useNavigate } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
 import { Button } from '@/components/ui/button';
@@ -147,6 +148,8 @@ const EmployeeReportResultsPage = () => {
 
       {/* ── Print header (hidden on screen) ───────────────────────────────── */}
       <div className="hidden print:block px-6 py-4">
+        <p className="text-center text-xl font-bold">{COMPANY_NAME}</p>
+        <p className="text-center text-sm mb-4">{COMPANY_MOTTO}</p>
         <h1 className="text-lg font-bold">Employee Report</h1>
         <p className="text-sm text-slate-500">
           Generated {new Date().toLocaleDateString()} · {totalCount} employee{totalCount !== 1 ? 's' : ''}

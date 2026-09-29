@@ -1,10 +1,14 @@
 """Employee report generator and contract expiry endpoints."""
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, HTTPException
+from fastapi.responses import Response
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select, func, and_, or_
 from sqlalchemy.orm import selectinload
-from pydantic import BaseModel as PydanticModel
-from typing import Optional, List, Any
+from pydantic import BaseModel as PydanticModel, Field, model_validator
+from typing import Optional, List, Any, Literal
+import csv
+import io
+import re
 from datetime import date, timedelta
 from uuid import UUID
 
@@ -350,3 +354,162 @@ async def generate_employee_report(
         "returned_count": len(result_rows),
         "is_preview": body.preview,
     }
+
+
+# ============ ASSET RECONCILIATION ============
+
+class EmployeeAssetReportRequest(PydanticModel):
+    zone_id: Optional[UUID] = None
+    region_id: Optional[UUID] = None
+    item_ids: List[UUID] = Field(min_length=1)
+    format: Literal["json", "csv"] = "json"
+
+    @model_validator(mode="after")
+    def require_geography(self):
+        if self.zone_id is None and self.region_id is None:
+            raise ValueError("Select a zone or region")
+        self.item_ids = list(dict.fromkeys(self.item_ids))
+        return self
+
+
+def reconciliation_csv(report):
+    output = io.StringIO(newline="")
+    writer = csv.writer(output)
+    items = report["filters_used"]["items"]
+
+    def cell(value):
+        value = str(value or "")
+        # Quoting alone does not prevent spreadsheet formula evaluation.
+        return "'" + value if value.lstrip().startswith(("=", "+", "-", "@")) else value
+
+    writer.writerow(["Guard No", "Name", "Phone", "Region", "Zone", "Site",
+                     *[cell(item["item_name"]) for item in items], "Total Held", "Total Missing"])
+    for employee in report["employees"]:
+        writer.writerow([
+            cell(employee["guard_no"]), cell(f"{employee['first_name']} {employee['last_name']}"),
+            cell(employee["phone_1"]), cell(employee["region_name"]),
+            cell(employee["zone_name"]), cell(employee["site_name"]),
+            *[f"Yes - {employee['assets'][item['item_id']]['quantity']}"
+              if employee["assets"][item["item_id"]]["has_asset"] else "No" for item in items],
+            employee["assets_held_count"], employee["assets_missing_count"],
+        ])
+    slug = re.sub(r"[^a-z0-9]+", "-", report["filters_used"]["zone_name"].lower()).strip("-") or "zone"
+    filename = f"reconciliation-{slug}-{date.today().isoformat()}.csv"
+    return Response(content="\ufeff" + output.getvalue(), media_type="text/csv",
+                    headers={"Content-Disposition": f'attachment; filename="{filename}"'})
+
+
+@router.post("/employee-assets")
+async def generate_employee_asset_report(
+    body: EmployeeAssetReportRequest,
+    db: AsyncSession = Depends(get_db),
+    token_data: dict = Depends(get_token_data),
+):
+    """Reconcile active employees and all other employees with outstanding assets."""
+    org_id = UUID(token_data["org_id"])
+    allowed = await get_zone_ids_for_user(
+        UUID(token_data["sub"]), token_data.get("role", ""), org_id, db
+    )
+    if body.zone_id and allowed is not None and body.zone_id not in allowed:
+        raise HTTPException(status_code=403, detail="Zone is outside your assigned zones")
+    region = None
+    zone_id = body.zone_id
+    if body.region_id:
+        region = (await db.execute(select(Region).where(
+            Region.id == body.region_id, Region.org_id == org_id
+        ))).scalar_one_or_none()
+        if region is None:
+            raise HTTPException(status_code=404, detail="Region not found")
+        if allowed is not None and region.zone_id not in allowed:
+            raise HTTPException(status_code=403, detail="Region is outside your assigned zones")
+        if zone_id and region.zone_id != zone_id:
+            raise HTTPException(status_code=400, detail="Region does not belong to the selected zone")
+        zone_id = region.zone_id
+    zone = (await db.execute(select(Zone).where(
+        Zone.id == zone_id, Zone.org_id == org_id
+    ))).scalar_one_or_none()
+    if zone is None:
+        raise HTTPException(status_code=404, detail="Zone not found")
+    items = (await db.execute(select(InventoryItem.id, InventoryItem.item_name).where(
+        InventoryItem.org_id == org_id, InventoryItem.id.in_(body.item_ids)
+    ))).all()
+    item_names = {item.id: item.item_name for item in items}
+    if len(item_names) != len(body.item_ids):
+        raise HTTPException(status_code=404, detail="One or more inventory items were not found")
+    selected_items = [{"item_id": str(item_id), "item_name": item_names[item_id]} for item_id in body.item_ids]
+
+    remaining = InventoryIssuance.quantity_issued - func.coalesce(InventoryIssuance.quantity_returned, 0)
+    outstanding_issuance = and_(
+        InventoryIssuance.org_id == org_id,
+        InventoryIssuance.issued_to_type == "employee",
+        remaining > 0,
+        InventoryIssuance.status.in_(["active", "partially_returned"]),
+        InventoryIssuance.return_status.notin_(["fully_returned", "absconded", "lost"]),
+        InventoryIssuance.absconded.is_(False),
+    )
+    active_issuance = and_(outstanding_issuance, InventoryIssuance.item_id.in_(body.item_ids))
+    # Employment eligibility is independent of which item columns are selected.
+    has_outstanding_asset = select(InventoryIssuance.id).join(
+        InventoryItem, and_(InventoryItem.id == InventoryIssuance.item_id, InventoryItem.org_id == org_id)
+    ).where(outstanding_issuance, InventoryIssuance.issued_to_id == Employee.id).exists()
+    query = (
+        select(Employee.id, Employee.employee_id.label("employee_code"), Employee.guard_no,
+               Employee.first_name, Employee.last_name, Employee.phone_1,
+               Region.id.label("region_id"), Region.region_name,
+               Zone.id.label("zone_id"), Zone.zone_name, Site.site_name)
+        .join(Region, and_(Region.id == Employee.region_id, Region.org_id == org_id))
+        .join(Zone, and_(Zone.id == Region.zone_id, Zone.org_id == org_id))
+        .outerjoin(Site, and_(Site.id == Employee.current_site_id, Site.org_id == org_id))
+        .where(Employee.org_id == org_id,
+               or_(Employee.employment_status.in_([EmploymentStatus.ACTIVE, EmploymentStatus.REHIRED]),
+                   has_outstanding_asset),
+               Zone.id == zone_id)
+        .order_by(Region.region_name, Employee.last_name, Employee.first_name, Employee.id)
+    )
+    if region:
+        query = query.where(Region.id == region.id)
+    employees = (await db.execute(query)).mappings().all()
+    holdings = {}
+    if employees:
+        # Aggregate multiple issuances of the same item once per employee.
+        issued = (await db.execute(select(
+            InventoryIssuance.issued_to_id, InventoryIssuance.item_id,
+            func.sum(remaining).label("quantity"),
+            func.min(InventoryIssuance.issue_date).label("issue_date"),
+        ).where(active_issuance, InventoryIssuance.issued_to_id.in_([e["id"] for e in employees]))
+          .group_by(InventoryIssuance.issued_to_id, InventoryIssuance.item_id))).all()
+        holdings = {(row.issued_to_id, row.item_id): row for row in issued}
+    totals = {item_id: {"item_id": str(item_id), "item_name": item_names[item_id],
+                       "employees_with_item": 0, "total_outstanding_qty": 0}
+              for item_id in body.item_ids}
+    rows = []
+    for employee in employees:
+        assets = {}
+        for item_id in body.item_ids:
+            holding = holdings.get((employee["id"], item_id))
+            quantity = int(holding.quantity) if holding else 0
+            assets[str(item_id)] = {"item_name": item_names[item_id], "has_asset": quantity > 0,
+                                    "quantity": quantity,
+                                    "issue_date": holding.issue_date.isoformat() if holding else None}
+            totals[item_id]["employees_with_item"] += int(quantity > 0)
+            totals[item_id]["total_outstanding_qty"] += quantity
+        held = sum(asset["has_asset"] for asset in assets.values())
+        rows.append({
+            "employee_id": str(employee["id"]), "employee_code": employee["employee_code"],
+            "guard_no": employee["guard_no"] or "", "first_name": employee["first_name"],
+            "last_name": employee["last_name"], "phone_1": employee["phone_1"] or "",
+            "region_id": str(employee["region_id"]), "region_name": employee["region_name"],
+            "zone_id": str(employee["zone_id"]), "zone_name": employee["zone_name"],
+            "site_name": employee["site_name"] or "", "assets": assets,
+            "assets_held_count": held, "assets_missing_count": len(body.item_ids) - held,
+        })
+    # Employees holding none of the checked items belong at the bottom across all regions.
+    rows.sort(key=lambda row: (row["assets_held_count"] == 0, row["region_name"],
+                               -row["assets_held_count"], row["last_name"], row["first_name"], row["employee_id"]))
+    report = {
+        "filters_used": {"zone_name": zone.zone_name, "region_name": region.region_name if region else None,
+                         "items": selected_items},
+        "summary": {"total_employees": len(rows), "per_item": list(totals.values())},
+        "employees": rows,
+    }
+    return reconciliation_csv(report) if body.format == "csv" else report

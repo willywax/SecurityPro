@@ -8,7 +8,7 @@ const dailyLogService = {
 
   getAll: async (params = {}) => {
     const response = await api.get('/daily-logs', { params });
-    return response.data || [];
+    return response.data || { data: [], total: 0, page: params.page || 1, total_pages: 0 };
   },
 
   getById: async (id) => {

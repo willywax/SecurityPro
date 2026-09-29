@@ -1,0 +1,192 @@
+---
+last_updated: 2026-09-29
+generated_by: codebase analysis
+status: auto-generated — keep in sync when making changes
+---
+
+# Known Issues & Tech Debt
+
+Found by reading the code on 2026-09-29. Nothing here has been fixed. IDs are stable references
+(`KI-xx`) — keep them when editing and mark resolved items instead of deleting them.
+
+The codebase has no `TODO`/`FIXME` markers; everything below comes from reading the logic.
+
+## Open Issues
+
+### Bugs (confirmed by reading the code)
+
+| ID | Area | Issue | Where |
+|---|---|---|---|
+| KI-01 | Invoices | `GET /api/invoices/payments` is unreachable: it is declared after `GET /{invoice_id}`, so `"payments"` is parsed as a UUID → 422. (`paymentService` is unused, so it's latent.) | `routers/invoices.py` |
+| KI-02 | Employees | `POST /employees/{id}/upload-document` builds `EmployeeDocument(document_name=…, file_path=…)` — those columns don't exist → TypeError/500; `DocumentResponse` also expects missing fields. `employeeService.uploadDocument` still points at it (unused by pages). | `routers/employees.py:2176` |
+| KI-03 | Payroll | Bulk create calls `generate_payroll_id()` per entry without `flush()` (sessions use `autoflush=False`) → **every entry in one bulk call gets the same `payroll_id`**. No unique constraint, so duplicates persist silently. | `routers/payrolls.py` `create_bulk_payroll` |
+| KI-04 | All modules | "max + 1" ID generators sort **strings** descending. Sites use 3-digit padding: after `SITE999`, `"SITE999" > "SITE1000"`, so every new site gets `SITE1000` (duplicates). Same failure at 9 999 for EMP/G/CON/CLT/PAY/INV. Concurrent creates can also produce duplicates (no unique constraints). | `generate_*_id` in clients, sites, employees, contracts, payrolls, invoices |
+| KI-05 | Contracts | Legacy `POST/PUT /employees/{id}/contracts` bypass lifecycle rules: can create a second `active` contract (then `scalar_one_or_none()` in `get_active_contract`, extend, offboard → `MultipleResultsFound` 500), number contracts by `count + 1` (collides with `CON` max+1 numbering), accept any `contract_type` string into a native enum (500 on invalid value), ignore `allowances`/`notes`. `DELETE` removes contracts of any status. | `routers/employees.py:1868–1995` |
+| KI-06 | Assets | Employee asset APIs compute `is_overdue` from `return_status`, which `POST /issuances/{id}/return` never updates → items fully returned through the Issuances page still show as overdue/pending on the employee's Assets tab and are treated as outstanding by offboarding's pre-selection. | `employees.build_employee_asset_issuances`, `issuances.return_asset` |
+| KI-07 | Inventory | Write-off with `reference_issuance_id`: availability is checked **before** releasing the issued units (writing off a lost issued item fails when no spare stock exists), `issued_count` is reduced by the issuance's full `quantity_issued` (not outstanding), and only `status == "active"` issuances are marked lost (partially returned ones are ignored). | `routers/inventory.py` `write_off` |
+| KI-08 | Allocations | `GET /allocations/available-guards` filters only `availability_status = available`; offboarding sets guards to `available`, so **resigned/terminated/absconded employees appear as allocatable**, and `allocate_guard` doesn't check `employment_status` either. | `routers/allocations.py`, `employees.offboard_employee` |
+| KI-09 | Allocations | Transfer doesn't check that the destination site is active. | `routers/allocations.py` `transfer_guard` |
+| KI-10 | Employees | New employees get no `employment_periods` row (only migration `f1a2…` back-filled existing ones) → `current_period_id` is NULL, offboarding records no period, and rehire creates period #2 with no period #1. | `employees.create_employee`, `offboard_employee`, `rehire_employee` |
+| KI-11 | Deletes | Hard deletes fail or cascade unexpectedly: deleting an employee with allocation/transfer history → 500 (ORM NULLs NOT NULL FK); deleting a site with allocations → 500; deleting a client with invoices/payments or allocated sites → 500; deleting a site cascades its `invoice_sites` (invoice totals become stale) and daily logs. Client/Site delete buttons have no confirmation. | employees/sites/clients routers; `ClientDetail.js`, `SiteDetail.js` |
+| KI-12 | Auth | Login compares email case-sensitively, while the users API lower-cases emails → a user whose address is typed with capitals can't log in unless they type it in lowercase. `users.email` is **globally** unique but the API checks per-org → cross-org duplicate hits an IntegrityError 500. | `routers/auth.py`, `routers/users.py` |
+| KI-13 | Auth (frontend) | No refresh-token flow: access tokens last 30 min and any 401 logs the user out. `remember_me` is ignored. Refresh tokens are never rotated or pruned. | `lib/api.js`, `AuthContext.js`, `routers/auth.py` |
+| KI-14 | Sites | Setting `status: inactive` via `PUT /sites/{id}` (offered in the site edit form) bypasses the deactivation approval workflow and leaves guards allocated to an inactive site. | `routers/sites.py`, `SiteDetail.js` |
+| KI-15 | Daily logs | Site dropdowns on DailyLogsPage and SubmitDailyLogPage call `siteService.getAll()` with the default `page_size=50`, so orgs with >50 sites can't select the rest. Similar caps: users page (100), payroll employees (100), invoice clients (100), site transfer dropdown (200). | pages listed |
+| KI-16 | Employees (frontend) | `normalizeEmployee` sets `date_left = hire_date`, and `mapEmployeePayload` falls back to `date_left` for `hire_date`. | `services/employeeService.js` |
+| KI-17 | Notifications | Unread badge is computed from the latest 20 notifications only; `requires_action` is never cleared after a request is approved/rejected; `unread-count` loads all rows to count them. | `Header.js`, `routers/notifications.py` |
+| KI-18 | Offboarding | `assets_outstanding` is counted from the in-memory list after processing but is based on `return_status` (see KI-06); offboarding is allowed with assets still outstanding by design, but there is no follow-up tracking. | `employees.offboard_employee` |
+| KI-19 | Dates | Frontend date defaults use `new Date().toISOString()` (UTC). Between 00:00 and 03:00 in Tanzania (UTC+3) forms default to yesterday. Backend uses server-local `date.today()` (UTC on Cloud Run). | many pages; routers |
+
+### Security gaps
+
+| ID | Issue | Where |
+|---|---|---|
+| KI-20 | Most write endpoints have **no role check**: any authenticated user (including `zone_manager`) can create/update/delete employees, clients, sites, zones, regions, payroll, invoices, inventory, contracts (except extend). Frontend hiding is the only barrier. | most routers — see API.md matrix |
+| KI-21 | Zone scoping only on list endpoints: zone managers can read any detail by ID (`/employees/{id}` and all sub-resources, `/sites/{id}`, `/clients/{id}`, `/zones/{id}`, `/regions/*`, allocation reads, `/dashboard`, `/reports/contract-expiry`, payroll, invoices, inventory). | multiple routers |
+| KI-22 | `GET /api/employees/{id}/photo/view` needs no auth and no org check (redirects to a signed photo URL for any employee UUID). | `routers/employees.py:2367` |
+| KI-23 | `GET /api/regions/test` is an unauthenticated debug endpoint. | `routers/regions.py` |
+| KI-24 | `JWT_SECRET_KEY` falls back to a hard-coded string; `CORS_ORIGINS` defaults to `*` with `allow_credentials=True`. | `utils/auth.py`, `server.py` |
+| KI-25 | Seed runs on every startup and creates `admin@securityops.com` / `Admin123!` if the demo org slug doesn't exist (e.g. a fresh production DB). | `seed.py`, `server.py` |
+| KI-26 | Role changes and user deactivation don't take effect until the current access token expires; `/auth/refresh` doesn't re-check `is_active`. | `utils/auth.py`, `routers/auth.py` |
+| KI-27 | Database dumps are committed to git (`backend/securitypro_backup*.sql`, `securitypro_backup.sql~`), and `backend/uploads/photos/*.jpg` is tracked. They may contain personal data. | repo |
+| KI-28 | Several helper lookups fetch by primary key without `org_id` (e.g. `enrich_site` client/region/zone, payroll employee lookup, `/photo/view`, issuance lookup in inventory write-off). IDs come from same-org rows today, but the pattern is fragile. | various |
+| KI-29 | No password policy, login rate limiting or lockout; forgot-password is a placeholder. | `routers/auth.py`, `routers/users.py` |
+
+### Incomplete implementations
+
+| ID | Item |
+|---|---|
+| KI-30 | **Events module doesn't exist** — ZM dashboard returns hard-coded `open_events: 0`, `recent_events: []`, `pending_asset_requests: 0`, `pending_requests: []`. |
+| KI-31 | Payments: backend-only (create + broken list), no UI; payment allocations don't validate amounts or update invoice status; no invoice balance tracking. |
+| KI-32 | Forgot password sends nothing; no reset-token model. |
+| KI-33 | `/settings` route is a placeholder page; header search input does nothing. |
+| KI-34 | No approval workflows except site deactivation: contract create/extend, payroll approval, write-offs (`approved_by` optional/unvalidated) are immediate. |
+| KI-35 | Payroll/invoice status transitions are only enforced by which buttons the UI shows; the API accepts any status and edits in any status (paid payrolls/invoices are editable). Nothing marks invoices overdue automatically. |
+| KI-36 | Contract expiry runs only at process startup and on the manual endpoint — no scheduler. |
+| KI-37 | `roles` table (custom permissions) is unused. |
+| KI-38 | No store-creation endpoint: orgs without the seeded store can't create inventory items ("Store not configured"). |
+
+## Tech Debt
+
+### Dead / legacy code
+- `backend/routers/assets.py` and `backend/models/asset.py` (tables dropped in `d2e3f4a5b6c7`);
+  `frontend/src/pages/AssetList.js`, `AssetDetail.js`, `services/assetService.js`;
+  `backend/tests/test_assets.py` tests the dead router.
+- `backend/models/__init__.py` — Mongo-era Pydantic classes ("MongoDB Models"), unused. It runs on every
+  `import models.*`.
+- `backend/schemas/` — only `auth.py`/`base.py` are used; every router defines its own schemas.
+- `backend/crud/` — empty package. `tests/` at repo root — empty package.
+- Unused frontend code: `hooks/useSubmit.js`, `components/common/DeleteButton.jsx`, `hooks/use-toast.js`
+  + `components/ui/toast*.jsx` (app uses sonner), `services/paymentService.js`,
+  `employeeService.saveContract/deleteContract/uploadPhoto/uploadDocument`, shadcn `pagination`, `form`
+  (react-hook-form/zod never used), recharts, date-fns (barely).
+- CRA leftovers: `frontend/craco.config.js`, `frontend/plugins/health-check/`, `public/index.html`,
+  `REACT_APP_BACKEND_URL` fallback in `lib/api.js`.
+- Legacy local-disk upload endpoints (`/upload-photo`, `/upload-document`), `employees.profile_photo`,
+  `employee_documents.name/file_url/expiry_date`, `employees.postal_address`, `employees.region` /
+  `sites.region` free-text columns alongside `region_id`.
+- One-off scripts in `backend/` (`check_*.py`, `create_*.py`, `full_reset_db.py`, `verify_zones.py`,
+  `test_regions.py`, `test_simple_regions.py`, `backup_db.py`) and stray pip-redirect files
+  `backend/=0.29.0`, `backend/=1.13.0`, `backend/=2.0.0`.
+- `README.md` describes the original MongoDB setup and a nonexistent `.env.example`; there is no
+  `backend/.env.example`. `memory/PRD.md` is partly stale.
+
+### Inconsistencies
+- Two "zone manager" concepts: `zone_managers` (employee + job title "Zone Manager", display only) vs
+  `user_zone_assignments` (actual access). Easy to confuse.
+- Role sets are duplicated and inconsistent: site approvers `{admin, director, manager}` (includes legacy
+  `manager`, excludes `hr`); contract extenders `{admin, hr, zone_manager}` (excludes `director`); guard kit
+  `{admin, director, hr}`; users `{admin, director}`. Frontend re-declares each set locally.
+- Two overlapping issuance status fields (`status` vs `return_status`) maintained by different code paths.
+- Two asset-issue endpoints (`POST /issuances` and `POST /employees/{id}/assets/issue`) and two
+  return paths (`/issuances/{id}/return` vs employee bulk-return) with different side effects.
+- Enum storage is mixed (UPPERCASE names vs lowercase values; native vs VARCHAR); types
+  `employment_status`, `availability_status`, `departure_reason` contain both cases.
+- Response shapes differ: paginated `{<plural>, total, …}`, bare arrays, `{items, total}` (inventory),
+  `{write_offs, total, total_value}`; some services unwrap, others don't.
+- Payroll route is `/payroll` (singular) while the router file/model are `payrolls`.
+- Invoice dates stored as strings; money as floats.
+- Pages mix React Query services and direct `api` calls with local state (Payroll*, Invoice*).
+- Code style varies widely: `daily_logs.py`, `DailyLogDetailPage.js`, `SubmitDailyLogPage.js` are written
+  as dense one-liners, unlike the rest of the codebase.
+- `db/base.py` omits `Notification`; the model omits `uq_guard_kit_items_org_item` → Alembic autogenerate
+  would propose destructive diffs.
+- `UPLOAD_DIR = Path("/app/backend/uploads")` in `employees.py` (Docker-era path) vs `server.py` mounting
+  `<backend>/uploads` — legacy photo paths differ between local dev and containers.
+- Dependencies: `python-dateutil` is imported (`contracts.py`) but not declared (arrives via pandas);
+  `pyjwt`, `boto3`, `pandas`, `numpy`, `jq`, `typer`, `requests-oauthlib` are installed but unused in app
+  code; `emergentintegrations` in dev requirements.
+- `GCS_PROJECT_ID` is documented and passed by deploy scripts but never read.
+
+### Hardcoded values that could be config
+- Access/refresh token lifetimes (30 min / 7 days), signed URL expiry (60 min), upload limits (5 MB /
+  20 MB), allowed MIME types, contract durations (3 | 6), extension range (1–24), contract-expiry windows
+  (7 / 30 days), completion thresholds (75 / 100), Tanzanian phone regex and 20-digit NIN rule, currency
+  "TZS", org default accent colors, notifications list limit (20), default admin credentials in seed,
+  "Zone Manager" job-title string, Unsplash login background URL, "Lakezone Operation System" / "Opsys"
+  branding strings.
+
+### Missing error handling / validation
+- No global exception handler; unexpected DB errors surface as bare 500s.
+- `generate_*_id` swallow `ValueError` and restart at 0001 (silent duplicates).
+- Payment `invoice_allocations` is `List[dict]` — missing keys raise `KeyError` → 500.
+- Invoice update/status and payroll update perform no state validation.
+- Employee `PUT` skips phone/NIN validators that `POST` enforces.
+- Site transfer dropdown and many selects silently truncate at page-size limits.
+- No React error boundary; a render error blanks the page.
+
+### Testing
+- Only `backend/tests/test_daily_logs_two_shift.py` is a self-contained unit test; the rest are HTTP
+  integration tests against a live server (`REACT_APP_BACKEND_URL`), and `test_assets.py` targets a
+  removed module. No frontend tests; no lint script; no CI test step found.
+
+## Performance Notes
+
+### Slow queries / endpoints
+| Endpoint | Problem |
+|---|---|
+| `GET /api/daily-logs`, `GET /api/daily-logs/sites/{id}` | **N+1**: 2 extra queries per log (attendance + incidents) and loads full attendance rows just to count them; **no pagination**; **no default date range** (scans all history); frontend renders all rows. No `(org_id, log_date)` / `(org_id, zone_id, log_date)` composite indexes. |
+| `GET /api/employees` | Loads **every** matching employee, computes the 8-section completion for all of them (≈7 aggregate queries) and slices in Python — cost grows with roster size on every page view. `page_size` up to 500. |
+| Employee lists / allocations / detail | `photo_url` is signed **per row**. With key-file credentials this is local CPU; with ADC (Cloud Run without a key) every `get_signed_url` calls `google.auth.default()` + `credentials.refresh()` → a network round-trip per employee. Setting `MEDIA_CDN_BASE_URL` avoids signing for photos. |
+| `GET /api/payroll` | N+1: employee + zone query per row. |
+| `GET /api/invoices` | N+1: client query per row. |
+| `GET /api/users` | N+1: employee query per row. |
+| `GET /api/regions/{id}` | N+1 zone-name lookups per transfer-history row. |
+| `GET /api/employees/{id}/issued-assets` | N+1 item + asset-type lookups per issuance. |
+| `GET /api/dashboard/zone-manager` | 4 queries per assigned zone plus ~8 counts. |
+| `GET /api/dashboard` | ~11 sequential queries (fine now, not cached). |
+| `GET /api/store` | Loads all active items to sum totals in Python. |
+| `GET /api/inventory`, `GET /api/issuances`, `GET /api/write-offs`, `GET /api/allocations/available-guards`, `GET /api/regions`, `GET /api/zones` | Unpaginated. |
+| `EmployeeDetail` page | Fires ~14 queries on mount (every tab's data) instead of per active tab; `issued-assets`, `assets` and `assets-overview` overlap. |
+| Notifications bell | Polls every 30 s per open tab. |
+
+### Indexes in place
+See [DATABASE.md](DATABASE.md) per table. Highlights: `org_id` on every table; FK indexes on most child
+tables; composite indexes from `d5e6f7a8b9c0` on employees `(org_id, employment_status)`,
+`(org_id, availability_status)`; sites `(org_id, status)`; allocations `(site_id, status)`,
+`(employee_id, status)`; contracts `(employee_id, status)`, `end_date`; user zone assignments
+`(user_id, status)`; daily logs `(site_id, log_date)` + unique `(org_id, site_id, log_date)`; attendance
+unique `(log_id, employee_id)`.
+
+### Missing indexes (by query pattern)
+- `inventory_issuances (issued_to_type, issued_to_id)` — used by every employee-asset, kit, completion and
+  report query.
+- `daily_logs (org_id, log_date DESC)` and `(org_id, zone_id, log_date DESC)` — list ordering/filtering.
+- `notifications (user_id, is_read, created_at)`.
+- `payrolls (org_id, payroll_month)`; `invoices (org_id, issue_date)`, `invoices (org_id, status)`.
+- `employee_documents (employee_id, gcs_path)`/`(org_id, gcs_path)` for signed-URL authorization lookups;
+  `employees (org_id, photo_path)`.
+- `refresh_tokens` grows forever (no cleanup job).
+
+### Neon / Cloud Run cold starts
+- In place: `pool_pre_ping=True`, `pool_recycle=300`, pool 5 + overflow 10, single uvicorn worker.
+- Not in place: Cloud Run `--min-instances` (deploy scripts set only memory/cpu), any warm-up/keep-alive
+  ping, Neon pooler-specific settings.
+- Each cold start runs `seed_database()` (several queries) and a contract-expiry scan across **all orgs**
+  before serving traffic, which adds to first-request latency — on top of Neon compute resume time.
+
+### Frontend caching
+- Global React Query `staleTime` 5 min, `refetchOnMount: false`, `refetchOnWindowFocus: false`,
+  `gcTime` 10 min. Most list pages don't keep previous data while paging (only IssuancesPage uses
+  `placeholderData`), so page changes flash a full-page spinner. Only EmployeeReportResultsPage uses
+  skeleton loaders.

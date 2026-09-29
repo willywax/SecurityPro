@@ -51,7 +51,7 @@ async def seed_database():
                 org = Organization(
                     id=org_id,
                     org_id=org_id,  # For organization, org_id points to itself
-                    name="Lakezone Operation System",
+                    name="Lakezone Security",
                     slug="secureops-demo",
                     logo_url=None,
                     accent_color="#0F172A",
