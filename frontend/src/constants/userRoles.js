@@ -3,6 +3,7 @@ export const USER_ROLE_OPTIONS = [
   { value: 'director', label: 'Director' },
   { value: 'hr', label: 'HR' },
   { value: 'zone_manager', label: 'Zone Manager' },
+  { value: 'site_manager', label: 'Site Manager' },
 ];
 
 export const USER_ROLE_LABELS = {
@@ -10,6 +11,7 @@ export const USER_ROLE_LABELS = {
   director: 'Director',
   hr: 'HR',
   zone_manager: 'Zone Manager',
+  site_manager: 'Site Manager',
   manager: 'Manager',
   supervisor: 'Supervisor',
   guard: 'Guard',

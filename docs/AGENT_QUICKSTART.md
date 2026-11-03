@@ -1,5 +1,5 @@
 ---
-last_updated: 2026-09-29
+last_updated: 2026-11-03
 generated_by: codebase analysis
 status: auto-generated — keep in sync when making changes
 ---
@@ -26,7 +26,7 @@ Quick facts:
 - Backend: FastAPI + SQLAlchemy **async** (`AsyncSession`, `await db.execute(select(...))`).
 - Frontend: React 19 + Vite, `.js` files contain JSX, `@/` alias = `src/`.
 - All API routes live under `/api`; collection routes have **no trailing slash** (`redirect_slashes=False`).
-- Migrations: Alembic in `backend/alembic/versions/`, hand-written, current head `289a5091ff2e`.
+- Migrations: Alembic in `backend/alembic/versions/`, hand-written, current head `b8d2f0a4c6e1`.
 
 ## Key Patterns to Follow
 

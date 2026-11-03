@@ -8,6 +8,7 @@ import api, {
   storeTokens,
   getErrorMessage,
 } from '@/lib/api';
+import { useQueryClient } from '@tanstack/react-query';
 import { decodeJwt } from '@/utils/jwt';
 
 const AuthContext = createContext(null);
@@ -21,17 +22,19 @@ export const useAuth = () => {
 };
 
 export const AuthProvider = ({ children }) => {
+  const queryClient = useQueryClient();
   const [user, setUser] = useState(null);
   const [organization, setOrganization] = useState(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
 
   const resetAuthState = useCallback(() => {
+    queryClient.clear();
     clearTokens();
     setUser(null);
     setOrganization(null);
     document.documentElement.style.setProperty('--org-accent-color', '#3B82F6');
-  }, []);
+  }, [queryClient]);
 
   const applyOrgTheme = useCallback((org) => {
     if (org?.accent_color) {
@@ -106,6 +109,7 @@ export const AuthProvider = ({ children }) => {
       });
 
       const { access_token, refresh_token, user: userData } = response.data;
+      queryClient.clear();
       storeTokens(access_token, refresh_token);
       const claims = hydrateTokenClaims(access_token);
       const nextUser = {

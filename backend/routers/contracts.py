@@ -13,6 +13,7 @@ from db.dependencies import get_db
 from models.employee import Employee, EmployeeContract
 from models.enums import ContractStatus, EmploymentStatus
 from utils.auth import get_token_data
+from services.employee_status import log_status_change
 
 router = APIRouter(prefix="/contracts", tags=["Contracts"])
 
@@ -218,7 +219,14 @@ async def run_expiry_check(
         )
         employee = emp_result.scalar_one_or_none()
         if employee:
+            previous_status = employee.employment_status
             employee.employment_status = EmploymentStatus.INACTIVE
+            if previous_status != EmploymentStatus.INACTIVE:
+                await log_status_change(
+                    employee.id, org_id, previous_status, EmploymentStatus.INACTIVE, None,
+                    reason="Contract expired automatically",
+                    period_number=employee.total_employment_periods, db=db,
+                )
 
         expired_numbers.append(contract.contract_number)
 

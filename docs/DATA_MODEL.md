@@ -11,7 +11,7 @@ Per-table columns, enum storage and the migration list are in [DATABASE.md](DATA
 `organizations` (tenant) → `users` (+ `user_zone_assignments`) · `zones` → `regions` → `sites` / `employees` ·
 `clients` → `sites` · `employees` → `employee_contracts`, `employment_periods`, `employee_site_allocations`,
 `inventory_issuances`, `payrolls`, bank/referee/NOK/documents · `stores` → `inventory_items` → `inventory_transactions` ·
-`invoices` → `invoice_sites`/`invoice_items` · `daily_logs` → attendance/incidents. Alembic head: `289a5091ff2e`.
+`invoices` → `invoice_sites`/`invoice_items` · `daily_logs` → attendance/incidents · `users` → `user_site_assignments`. Alembic head: `b8d2f0a4c6e1`.
 
 ## Invariants (enforced in code unless noted; almost none by DB constraint, so bugs corrupt silently)
 1. **Tenancy**: every row has `org_id`; every query filters it. No FK, no RLS.
@@ -38,3 +38,7 @@ Per-table columns, enum storage and the migration list are in [DATABASE.md](DATA
 - Verified 2026-11-03: the full chain applies to an empty Postgres 16 (Docker) and `downgrade -1` + `upgrade head` works for the
   latest migration. Older downgrades are Unverified.
 - Procedure: `/db-change`. Production steps: [DEPLOYMENT.md](DEPLOYMENT.md).
+
+## Site access (2026-11-03)
+`users` → `user_site_assignments` → `sites` → `events`. Site manager scope is independent of geography and requires active assignments. Current staff scope is determined by `employees.current_site_id` and active/rehired status. Replacement assignments preserve inactive history and serialize on the target user. New Alembic head: `b8d2f0a4c6e1`.
+

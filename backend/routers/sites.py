@@ -1,3 +1,4 @@
+from middleware.site_scope import get_site_ids_for_user
 # Site Router - CRUD operations for Site management module - Migrated to SQLAlchemy
 
 from fastapi import APIRouter, HTTPException, status, Depends, Query
@@ -196,6 +197,9 @@ async def get_sites(
 
     # Base query
     query = select(Site).where(Site.org_id == org_id)
+    site_ids = await get_site_ids_for_user(user_id, role, org_id, db)
+    if site_ids is not None:
+        query = query.where(Site.id.in_(site_ids))
 
     # Zone-based data scoping
     allowed_zone_ids = await get_zone_ids_for_user(user_id, role, org_id, db)
@@ -612,3 +616,19 @@ async def reactivate_site(
     await db.commit()
     await db.refresh(site)
     return await enrich_site(db, site)
+
+
+@router.delete("/{site_id}/allocations/{allocation_id}")
+async def remove_site_allocation(site_id: UUID, allocation_id: UUID,
+                                 db: AsyncSession = Depends(get_db), token_data: dict = Depends(get_token_data)):
+    """Resource-oriented alias using the allocation ID, preserving allocation rules."""
+    from models.allocation import EmployeeSiteAllocation
+    from routers.allocations import deallocate_guard
+    org_id = UUID(token_data["org_id"])
+    allocation = (await db.execute(select(EmployeeSiteAllocation).where(
+        EmployeeSiteAllocation.id == allocation_id, EmployeeSiteAllocation.site_id == site_id,
+        EmployeeSiteAllocation.org_id == org_id,
+    ))).scalar_one_or_none()
+    if not allocation:
+        raise HTTPException(404, "Allocation not found")
+    return await deallocate_guard(site_id, allocation.employee_id, db, token_data)

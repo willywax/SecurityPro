@@ -28,6 +28,7 @@ class Role(BaseModel):
     """Custom role model for advanced permissions (future use)."""
     __tablename__ = "roles"
 
+    role_slug = Column(String, nullable=True, index=True)
     name = Column(String, nullable=False)
     description = Column(String, nullable=True)
     permissions = Column(JSON, default=list, nullable=False)  # List of permission strings

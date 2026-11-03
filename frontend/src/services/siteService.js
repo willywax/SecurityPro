@@ -6,6 +6,18 @@ const base = createCrudService('/sites', 'sites');
 
 const siteService = {
   ...base,
+  // Exhaust pagination for assignment and log selectors.
+  getOptions: async () => {
+    const rows = [];
+    let page = 1;
+    let result;
+    do {
+      result = await base.getAll({ page, page_size: 100 });
+      rows.push(...result.data);
+      page += 1;
+    } while (page <= result.totalPages);
+    return rows;
+  },
 
   requestDeactivation: async (siteId, reason) => {
     const response = await api.post(`/sites/${siteId}/request-deactivation`, { reason });

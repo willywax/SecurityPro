@@ -1,3 +1,5 @@
+import PermissionGate from '@/components/PermissionGate';
+import { usePermission } from '@/hooks/usePermission';
 import { useEffect, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
@@ -338,6 +340,7 @@ const FILTER_DEFAULTS = {
 };
 
 const EmployeeList = () => {
+  const { isSiteManager } = usePermission();
   const navigate = useNavigate();
   const { user } = useAuth();
   const canSeeFormer = FORMER_ROLES.has(user?.role);
@@ -348,7 +351,7 @@ const EmployeeList = () => {
 
   const contractExpiryQuery = useQuery({
     queryKey: ['contract-expiry'],
-    queryFn: () => reportService.getContractExpiry(),
+    enabled: !isSiteManager, queryFn: () => reportService.getContractExpiry(),
     staleTime: 5 * 60 * 1000,
   });
   const expiryCount = contractExpiryQuery.data?.within_30_days || 0;
@@ -380,10 +383,10 @@ const EmployeeList = () => {
     }
   };
 
-  const zonesQuery = useQuery({ queryKey: ['zones', 'filter'], queryFn: () => zoneService.getAll() });
+  const zonesQuery = useQuery({ queryKey: ['zones', 'filter'], enabled: !isSiteManager, queryFn: () => zoneService.getAll() });
   const regionsQuery = useQuery({
     queryKey: ['regions', 'filter', zoneFilter],
-    queryFn: () => regionService.getAll({ zone_id: zoneFilter !== 'all' ? zoneFilter : undefined }),
+    enabled: !isSiteManager, queryFn: () => regionService.getAll({ zone_id: zoneFilter !== 'all' ? zoneFilter : undefined }),
   });
   const zones = zonesQuery.data || [];
   const regions = regionsQuery.data || [];
@@ -424,15 +427,15 @@ const EmployeeList = () => {
     <div className="space-y-6" data-testid="employees-page">
       <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
         <div>
-          <h1 className="text-2xl font-bold tracking-tight text-slate-900">Employees</h1>
+          <h1 className="text-2xl font-bold tracking-tight text-slate-900">{isSiteManager ? 'My Site Staff' : 'Employees'}</h1>
           <p className="text-slate-500 text-sm mt-1">Manage your workforce records</p>
         </div>
-        <Link to="/employees/new">
+        <PermissionGate module="hr" action="create"><Link to="/employees/new">
           <Button className="bg-[#0F172A] hover:bg-slate-800" data-testid="btn-add-employee">
             <Plus className="w-4 h-4 mr-2" />
             Add Employee
           </Button>
-        </Link>
+        </Link></PermissionGate>
       </div>
 
       <Tabs value={typeFilter} onValueChange={(value) => setFilters({ type: value, page: '1' })}>
@@ -580,12 +583,12 @@ const EmployeeList = () => {
                 : 'Get started by adding your first employee'}
             </p>
             {!hasListFilters && (
-              <Link to="/employees/new">
+              <PermissionGate module="hr" action="create"><Link to="/employees/new">
                 <Button className="bg-[#0F172A] hover:bg-slate-800">
                   <Plus className="w-4 h-4 mr-2" />
                   Add Employee
                 </Button>
-              </Link>
+              </Link></PermissionGate>
             )}
           </CardContent>
         </Card>

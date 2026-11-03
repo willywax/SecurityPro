@@ -1,3 +1,5 @@
+import PermissionGate from '@/components/PermissionGate';
+import { usePermission } from '@/hooks/usePermission';
 import { Link, useNavigate } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
 import { Button } from '../components/ui/button';
@@ -28,6 +30,7 @@ const FILTER_DEFAULTS = {
 };
 
 const SiteList = () => {
+  const { isSiteManager } = usePermission();
   const navigate = useNavigate();
   const { filters, setFilters, setFilter, clearFilters, hasActiveFilters } = useFilterState(FILTER_DEFAULTS);
   const search = filters.search;
@@ -39,10 +42,10 @@ const SiteList = () => {
   const pageSize = 10;
 
   const clientsQuery = useQuery({ queryKey: ['clients', 'filter'], queryFn: () => clientService.getAll({ page: 1, page_size: 100 }) });
-  const zonesQuery = useQuery({ queryKey: ['zones', 'site-filter'], queryFn: () => zoneService.getAll() });
+  const zonesQuery = useQuery({ queryKey: ['zones', 'site-filter'], enabled: !isSiteManager, queryFn: () => zoneService.getAll() });
   const regionsQuery = useQuery({
     queryKey: ['regions', 'site-filter', zoneFilter],
-    queryFn: () => regionService.getAll({ zone_id: zoneFilter !== 'all' ? zoneFilter : undefined }),
+    enabled: !isSiteManager, queryFn: () => regionService.getAll({ zone_id: zoneFilter !== 'all' ? zoneFilter : undefined }),
   });
   const sitesQuery = useQuery({
     queryKey: ['sites', { page, pageSize, search, clientFilter, statusFilter, regionFilter }],
@@ -61,10 +64,10 @@ const SiteList = () => {
     <div className="space-y-6" data-testid="sites-page">
       <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
         <div>
-          <h1 className="text-2xl font-bold tracking-tight text-slate-900">Sites</h1>
+          <h1 className="text-2xl font-bold tracking-tight text-slate-900">{isSiteManager ? 'My Sites' : 'Sites'}</h1>
           <p className="text-slate-500 text-sm mt-1">Manage security deployment sites</p>
         </div>
-        <Link to="/sites/new"><Button className="bg-[#0F172A] hover:bg-slate-800"><Plus className="w-4 h-4 mr-2" />Add Site</Button></Link>
+        <PermissionGate module="sites" action="create"><Link to="/sites/new"><Button className="bg-[#0F172A] hover:bg-slate-800"><Plus className="w-4 h-4 mr-2" />Add Site</Button></Link></PermissionGate>
       </div>
 
       <div className="flex flex-col sm:flex-row gap-3 flex-wrap">
@@ -111,7 +114,7 @@ const SiteList = () => {
       {sitesQuery.isLoading ? (
         <div className="flex items-center justify-center py-12"><Loader2 className="w-8 h-8 animate-spin text-slate-400" /></div>
       ) : sites.length === 0 ? (
-        <Card className="border-dashed"><CardContent className="py-12 text-center"><MapPin className="w-12 h-12 text-slate-300 mx-auto mb-4" /><h3 className="text-lg font-medium text-slate-900 mb-1">No sites found</h3><p className="text-slate-500 text-sm mb-4">Try adjusting your filters or add a new site.</p><Link to="/sites/new"><Button className="bg-[#0F172A] hover:bg-slate-800"><Plus className="w-4 h-4 mr-2" />Add Site</Button></Link></CardContent></Card>
+        <Card className="border-dashed"><CardContent className="py-12 text-center"><MapPin className="w-12 h-12 text-slate-300 mx-auto mb-4" /><h3 className="text-lg font-medium text-slate-900 mb-1">No sites found</h3><p className="text-slate-500 text-sm mb-4">Try adjusting your filters or add a new site.</p><PermissionGate module="sites" action="create"><Link to="/sites/new"><Button className="bg-[#0F172A] hover:bg-slate-800"><Plus className="w-4 h-4 mr-2" />Add Site</Button></Link></PermissionGate></CardContent></Card>
       ) : (
         <>
           <div className="bg-white rounded-lg border border-slate-200 overflow-hidden">

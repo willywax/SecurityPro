@@ -1,5 +1,5 @@
 ---
-last_updated: 2026-09-29
+last_updated: 2026-11-03
 generated_by: codebase analysis
 status: auto-generated — keep in sync when making changes
 ---
@@ -56,14 +56,14 @@ The codebase has no `TODO`/`FIXME` markers; everything below comes from reading 
 
 | ID | Item |
 |---|---|
-| KI-30 | **Events module doesn't exist** — ZM dashboard returns hard-coded `open_events: 0`, `recent_events: []`, `pending_asset_requests: 0`, `pending_requests: []`. |
+| KI-30 | **Partially resolved 2026-11-03:** scoped Events list/detail/create and UI now exist. ZM dashboard still returns hard-coded `open_events: 0`, `recent_events: []`, `pending_asset_requests: 0`, `pending_requests: []`. |
 | KI-31 | Payments: backend-only (create + broken list), no UI; payment allocations don't validate amounts or update invoice status; no invoice balance tracking. |
 | KI-32 | Forgot password sends nothing; no reset-token model. |
 | KI-33 | `/settings` route is a placeholder page; header search input does nothing. |
 | KI-34 | No approval workflows except site deactivation: contract create/extend, payroll approval, write-offs (`approved_by` optional/unvalidated) are immediate. |
 | KI-35 | Payroll/invoice status transitions are only enforced by which buttons the UI shows; the API accepts any status and edits in any status (paid payrolls/invoices are editable). Nothing marks invoices overdue automatically. |
 | KI-36 | Contract expiry runs only at process startup and on the manual endpoint — no scheduler. |
-| KI-37 | `roles` table (custom permissions) is unused. |
+| KI-37 | General custom permissions remain unimplemented. The system site-manager policy is now seeded in `roles`; enforcement uses the site-manager dependency and existing role checks. |
 | KI-38 | No store-creation endpoint: orgs without the seeded store can't create inventory items ("Store not configured"). |
 
 ### Deployment, environment and test gaps (added 2026-11-03)
@@ -76,6 +76,7 @@ The codebase has no `TODO`/`FIXME` markers; everything below comes from reading 
 | KI-42 | High | `backend/.env` is the production DB, loaded implicitly by `db/session.py` and `alembic/env.py`; root `docker-compose.yml` loads it too and mounts the source with `--reload`. Mitigated for Claude by `.claude/hooks/guard.py`, not for humans. | `backend/db/session.py`, `backend/alembic/env.py`, `docker-compose.yml` |
 | KI-43 | Medium | Integration tests assume pre-existing employees/clients/contracts. Against an empty seeded Docker DB (2026-11-03): 68 passed, 11 failed, 34 errors, 32 skipped. `httpx` is missing from `requirements.txt` (`test_employee_asset_report.py` cannot be collected). Only 3 files run offline. | `backend/tests/`, `backend/requirements.txt` |
 | KI-44 | Low | Runtime mismatch: Docker image uses Python 3.11 / Node 18; local venv is Python 3.13 and Node 25. Effects Unverified. | `backend/Dockerfile`, `frontend/Dockerfile` |
+| KI-47 | Low | `employee_status_history` caveats: (a) the backfill row of an employee who already had several periods is tagged with the latest period number, and earlier transitions are not reconstructed; (b) the PUT `/employees/{id}` status edit is logged with reason "Status edited manually" and does not touch employment periods, so the timeline can show a status with no matching period change; (c) new employees still get no `employment_periods` row (see DATABASE.md), so the timeline synthesises their period 1 from the log and shows no dates for it; (d) "Period X of Y" in the header is always N of N because the current period is by definition the latest. | `routers/employees.py`, `components/employees/EmploymentTimeline.jsx` |
 | KI-46 | **Critical** | A full production Neon connection string (user and password) is hard-coded in the tracked script `backend/backup_db.py`, and is therefore in git history and any clone. Not fixed during setup (application code untouched). Action for the owner: rotate the Neon database password, then make the script read `DATABASE_URL` from the environment. Use `git log -- backend/backup_db.py` to see how long it has been exposed. Separately, `backend/.env` was committed on 2026-03-19 (commits `eb2c2e8`, `1a909ee`) and deleted in `3787f27`: treat any secret that existed then (JWT secret, DB, GCS) as exposed in history and rotate if still in use. | `backend/backup_db.py`, git history |
 | KI-45 | Low | Stale tracked files: `backend/FINAL_STATUS.md`, `MIGRATION_*.md` (Mongo era), `test_result.md`, `test_reports/`, `memory/PRD.md`, `design_guidelines.json`, `.emergent/`. | repo root, `backend/` |
 

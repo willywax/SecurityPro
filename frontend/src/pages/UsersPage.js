@@ -1,3 +1,4 @@
+import siteService from '@/services/siteService';
 import { useEffect, useMemo, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { toast } from 'sonner';
@@ -45,6 +46,21 @@ const UsersPage = () => {
   const [editingUser, setEditingUser] = useState(null);
   const [form, setForm] = useState(emptyForm);
   const [selectedZoneIds, setSelectedZoneIds] = useState([]);
+  const [selectedSiteIds, setSelectedSiteIds] = useState([]);
+  const sitesQuery = useQuery({
+    queryKey: ['sites', 'assignment-options'], queryFn: () => siteService.getOptions(),
+    enabled: USER_MANAGEMENT_ROLES.has(user?.role) && dialogOpen && form.role === 'site_manager',
+  });
+  const userSitesQuery = useQuery({
+    queryKey: ['user-sites', editingUser?.id],
+    queryFn: () => userService.getUserSites(editingUser.id),
+    enabled: !!editingUser?.id && dialogOpen && form.role === 'site_manager',
+    staleTime: 0,
+    refetchOnMount: true,
+  });
+  useEffect(() => {
+    if (dialogOpen && userSitesQuery.data) setSelectedSiteIds(userSitesQuery.data.map(s => s.site_id));
+  }, [userSitesQuery.data, dialogOpen, editingUser?.id]);
 
   const canManageUsers = USER_MANAGEMENT_ROLES.has(user?.role);
 
@@ -119,11 +135,15 @@ const UsersPage = () => {
           await userService.updateUserZones(userId, selectedZoneIds);
         }
       }
+      if (payload.role === 'site_manager') {
+        await userService.updateUserSites(savedUser.id, selectedSiteIds);
+      }
       return savedUser;
     },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['users'] });
       queryClient.invalidateQueries({ queryKey: ['user-zones'] });
+      ['user-sites', 'sites', 'employees', 'clients', 'daily-logs', 'events'].forEach(key => queryClient.invalidateQueries({ queryKey: [key] }));
       toast.success(editingUser ? 'User updated' : 'User created');
       closeDialog();
     },
@@ -135,12 +155,14 @@ const UsersPage = () => {
     setEditingUser(null);
     setForm(emptyForm);
     setSelectedZoneIds([]);
+    setSelectedSiteIds([]);
   };
 
   const openCreateDialog = () => {
     setEditingUser(null);
     setForm(emptyForm);
     setSelectedZoneIds([]);
+    setSelectedSiteIds([]);
     setDialogOpen(true);
   };
 
@@ -156,6 +178,7 @@ const UsersPage = () => {
       is_active: selectedUser.is_active ? 'active' : 'inactive',
     });
     setSelectedZoneIds([]);
+    setSelectedSiteIds([]);
     setDialogOpen(true);
   };
 
@@ -456,11 +479,26 @@ const UsersPage = () => {
               </div>
             )}
 
+            {form.role === 'site_manager' && (
+              <section className="space-y-3 border-t pt-4">
+                <h3 className="font-semibold">Assign Sites</h3>
+                <p className="text-sm text-slate-500">Only active staff and data at the selected sites will be visible. No selection grants no site access.</p>
+                {sitesQuery.isError || userSitesQuery.isError ? <p role="alert" className="text-red-600">Could not load site assignments. Close and reopen to retry.</p>
+                  : sitesQuery.isLoading || userSitesQuery.isFetching ? <p>Loading sites...</p>
+                  : <div className="grid grid-cols-2 gap-2 max-h-48 overflow-y-auto">
+                    {(sitesQuery.data || []).map(site => <label key={site.id} className="flex items-center gap-2 border rounded p-2">
+                      <Checkbox checked={selectedSiteIds.includes(site.id)} onCheckedChange={checked => setSelectedSiteIds(ids => checked ? [...ids, site.id] : ids.filter(id => id !== site.id))} />
+                      <span>{site.site_name}</span>
+                    </label>)}
+                    {sitesQuery.data?.length === 0 && <p>No sites available.</p>}
+                  </div>}
+              </section>
+            )}
             <div className="flex justify-end gap-3 pt-2 border-t border-slate-100">
               <Button type="button" variant="outline" onClick={closeDialog}>
                 Cancel
               </Button>
-              <Button className="bg-[#0F172A] hover:bg-slate-800" disabled={saveMutation.isPending}>
+              <Button className="bg-[#0F172A] hover:bg-slate-800" disabled={saveMutation.isPending || (form.role === 'site_manager' && (sitesQuery.isLoading || sitesQuery.isError || userSitesQuery.isFetching || userSitesQuery.isError))}>
                 {saveMutation.isPending ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : null}
                 {editingUser ? 'Save Changes' : 'Create User'}
               </Button>

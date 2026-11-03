@@ -59,3 +59,7 @@ FastAPI (backend/server.py, Cloud Run, 1 uvicorn worker)
 
 ## Unverified
 - Cloud Run configuration beyond what the deploy scripts set; Neon plan/backup settings; any monitoring/alerting.
+
+## Site-manager extension (2026-11-03)
+Site managers use active user-to-site assignments independently of zones. Scoped list queries use `middleware/site_scope.py`; the API-level `enforce_site_manager_permissions` dependency denies restricted modules/mutations and guards detail access for this new role. Events adds a model/router/service/page following the module conventions above. Existing roles retain inline authorization.
+

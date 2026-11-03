@@ -1,3 +1,4 @@
+from middleware.site_scope import get_site_ids_for_user
 # Employee Router - CRUD operations for HR Records module - Migrated to SQLAlchemy
 
 from fastapi import APIRouter, HTTPException, status, Depends, UploadFile, File, Query
@@ -18,7 +19,7 @@ import re
 from db.dependencies import get_db
 from models.employee import (
     Employee, EmployeeBankAccount, EmployeeReferee, EmployeeNextOfKin,
-    EmployeeContract, EmployeeDocument, EmploymentHistory, EmploymentPeriod
+    EmployeeContract, EmployeeDocument, EmploymentHistory, EmploymentPeriod, EmployeeStatusHistory
 )
 from models.enums import (
     Gender, MaritalStatus, EmploymentStatus, IDType, ContractStatus, Relationship, DepartureReason,
@@ -27,6 +28,7 @@ from models.enums import (
 from models.inventory import InventoryIssuance, InventoryItem, AssetType, InventoryTransaction, WrittenOffRegister, GuardKitItem
 from models.allocation import EmployeeSiteAllocation
 from utils.auth import get_token_data
+from services.employee_status import log_status_change, status_value
 from routers.guard_kit import build_kit_summary, GUARD_KIT_MANAGE_ROLES
 
 router = APIRouter(prefix="/employees", tags=["Employees"])
@@ -949,6 +951,11 @@ async def create_employee(
     )
 
     db.add(new_employee)
+    await db.flush()
+    await log_status_change(
+        new_employee.id, org_id, None, new_employee.employment_status, user_id,
+        reason="Employee created", period_number=new_employee.total_employment_periods or 1, db=db,
+    )
     await db.commit()
     await db.refresh(new_employee)
 
@@ -961,6 +968,9 @@ async def zone_scoped_employee_query(org_id: UUID, user_id: UUID, role: str, db:
     from middleware.zone_scope import get_zone_ids_for_user
 
     query = select(Employee).where(Employee.org_id == org_id)
+    site_ids = await get_site_ids_for_user(user_id, role, org_id, db)
+    if site_ids is not None:
+        query = query.where(Employee.current_site_id.in_(site_ids), Employee.employment_status.in_(ACTIVE_EMPLOYMENT_STATUSES))
     allowed_zone_ids = await get_zone_ids_for_user(user_id, role, org_id, db)
     if allowed_zone_ids is not None:
         scoped_region_ids = select(Region.id).where(
@@ -1348,7 +1358,7 @@ async def get_employees_for_issuance(
         )
     )
 
-    if role not in ALL_ACCESS_ROLES:
+    if role not in ALL_ACCESS_ROLES and role != "site_manager":
         assigned_zone_ids = select(UserZoneAssignment.zone_id).where(
             UserZoneAssignment.user_id == user_id,
             UserZoneAssignment.org_id == org_id,
@@ -1371,6 +1381,9 @@ async def get_employees_for_issuance(
     elif zone_id:
         query = query.where(Region.zone_id == zone_id)
 
+    site_ids = await get_site_ids_for_user(UUID(token_data["sub"]), token_data.get("role"), org_id, db)
+    if site_ids is not None:
+        query = query.where(Employee.current_site_id.in_(site_ids), Employee.employment_status.in_(ACTIVE_EMPLOYMENT_STATUSES))
     count_query = select(func.count()).select_from(query.subquery())
     total = (await db.execute(count_query)).scalar_one()
 
@@ -1550,7 +1563,7 @@ async def get_employee_assets_overview(
     return AssetsOverviewResponse(
         active_issuances=active_issuances,
         kit_summary=KitSummaryResponse(**kit_summary),
-        available_inventory=available_inventory,
+        available_inventory=[] if token_data.get("role") == "site_manager" else available_inventory,
     )
 
 
@@ -1792,8 +1805,16 @@ async def update_employee(
     update_data = employee_update.model_dump(exclude_unset=True)
     if update_data.get("employee_type") is None:
         update_data.pop("employee_type", None)  # NOT NULL column; ignore explicit nulls
+    previous_status = employee.employment_status
     for field, value in update_data.items():
         setattr(employee, field, value)
+
+    if "employment_status" in update_data and status_value(employee.employment_status) != status_value(previous_status):
+        await log_status_change(
+            employee.id, org_id, previous_status, employee.employment_status,
+            UUID(token_data.get("sub")), reason="Status edited manually",
+            period_number=employee.total_employment_periods, db=db,
+        )
 
     await db.commit()
     await db.refresh(employee)
@@ -2879,8 +2900,14 @@ async def offboard_employee(
             period.departure_notes = body.departure_notes
             period.status = "ended"
 
+    previous_status = employee.employment_status
     employee.employment_status = _DEPARTURE_TO_STATUS[body.departure_reason]
     employee.termination_date = body.last_working_date
+    await log_status_change(
+        employee_id, org_id, previous_status, body.departure_reason.value, user_id,
+        reason=body.departure_reason.value, notes=body.departure_notes,
+        period_number=employee.total_employment_periods, db=db,
+    )
 
     if body.end_active_contract:
         contract_result = await db.execute(
@@ -2967,7 +2994,12 @@ async def rehire_employee(
     db.add(new_period)
     await db.flush()  # get new_period.id
 
+    previous_status = employee.employment_status
     employee.employment_status = EmploymentStatus.REHIRED
+    await log_status_change(
+        employee_id, org_id, previous_status, EmploymentStatus.REHIRED, user_id,
+        reason="Rehired", notes=body.notes, period_number=new_period_number, db=db,
+    )
     employee.hire_date = body.rehire_date
     employee.termination_date = None
     employee.total_employment_periods = new_period_number
@@ -2976,6 +3008,59 @@ async def rehire_employee(
     await db.commit()
     await db.refresh(employee)
     return await build_employee_response(employee, db)
+
+
+class StatusHistoryResponse(BaseModel):
+    id: UUID
+    previous_status: Optional[str] = None
+    new_status: str
+    changed_by: Optional[UUID] = None
+    changed_by_name: Optional[str] = None  # None = system
+    changed_at: datetime
+    reason: Optional[str] = None
+    notes: Optional[str] = None
+    employment_period_number: Optional[int] = None
+
+
+@router.get("/{employee_id}/status-history", response_model=List[StatusHistoryResponse])
+async def get_status_history(
+    employee_id: UUID,
+    db: AsyncSession = Depends(get_db),
+    token_data: dict = Depends(get_token_data),
+):
+    """All employment status transitions for an employee, newest first."""
+    from models.auth import User
+
+    org_id = UUID(token_data.get("org_id"))
+
+    result = await db.execute(
+        select(Employee.id).where(Employee.id == employee_id, Employee.org_id == org_id)
+    )
+    if not result.scalar_one_or_none():
+        raise HTTPException(status_code=404, detail="Employee not found")
+
+    rows = (await db.execute(
+        select(EmployeeStatusHistory)
+        .where(EmployeeStatusHistory.employee_id == employee_id, EmployeeStatusHistory.org_id == org_id)
+        .order_by(EmployeeStatusHistory.changed_at.desc(), EmployeeStatusHistory.created_at.desc())
+    )).scalars().all()
+
+    user_ids = {r.changed_by for r in rows if r.changed_by}
+    names: dict = {}
+    if user_ids:
+        users = await db.execute(select(User).where(User.id.in_(user_ids), User.org_id == org_id))
+        for u in users.scalars().all():
+            names[u.id] = f"{u.first_name} {u.last_name}".strip()
+
+    return [
+        StatusHistoryResponse(
+            id=r.id, previous_status=r.previous_status, new_status=r.new_status,
+            changed_by=r.changed_by, changed_by_name=names.get(r.changed_by),
+            changed_at=r.changed_at, reason=r.reason, notes=r.notes,
+            employment_period_number=r.employment_period_number,
+        )
+        for r in rows
+    ]
 
 
 @router.get("/{employee_id}/employment-periods", response_model=List[EmploymentPeriodResponse])

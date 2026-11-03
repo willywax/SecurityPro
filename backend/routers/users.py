@@ -343,3 +343,60 @@ async def update_user_zones(
         {"zone_id": uza.zone_id, "zone_name": zone.zone_name, "assigned_date": uza.assigned_date}
         for uza, zone in result_items
     ]
+
+
+# Exact settings route, with /users aliases for the existing user-management service.
+site_assignments_router = APIRouter(prefix="/settings/users", tags=["User Site Assignments"])
+
+
+class UserSiteAssignRequest(BaseModel):
+    site_ids: list[UUID]
+
+
+async def assignment_user(db, user_id, org_id, lock=False):
+    q = select(User).where(User.id == user_id, User.org_id == org_id)
+    if lock:
+        q = q.with_for_update()
+    user = (await db.execute(q)).scalar_one_or_none()
+    if not user:
+        raise HTTPException(404, "User not found")
+    return user
+
+
+@site_assignments_router.get("/{user_id}/sites")
+@router.get("/{user_id}/sites")
+async def get_user_sites(user_id: UUID, db: AsyncSession = Depends(get_db), token_data: dict = Depends(get_token_data)):
+    from models.user_site_assignment import UserSiteAssignment
+    from models.site import Site
+    org_id, _ = require_management_access(token_data)
+    await assignment_user(db, user_id, org_id)
+    rows = (await db.execute(select(UserSiteAssignment, Site).join(Site, Site.id == UserSiteAssignment.site_id).where(
+        UserSiteAssignment.org_id == org_id, UserSiteAssignment.user_id == user_id,
+        UserSiteAssignment.status == "active", Site.org_id == org_id,
+    ).order_by(Site.site_name))).all()
+    return [{"site_id": a.site_id, "site_name": s.site_name, "assigned_date": a.assigned_date} for a, s in rows]
+
+
+@site_assignments_router.patch("/{user_id}/sites")
+@router.patch("/{user_id}/sites")
+async def update_user_sites(user_id: UUID, payload: UserSiteAssignRequest, db: AsyncSession = Depends(get_db), token_data: dict = Depends(get_token_data)):
+    from sqlalchemy import update
+    from models.user_site_assignment import UserSiteAssignment
+    from models.site import Site
+    org_id, actor_id = require_management_access(token_data)
+    user = await assignment_user(db, user_id, org_id, lock=True)
+    if user.role != UserRole.SITE_MANAGER:
+        raise HTTPException(400, "Site assignments require the site_manager role")
+    ids = set(payload.site_ids)
+    sites = (await db.execute(select(Site).where(Site.id.in_(ids), Site.org_id == org_id))).scalars().all()
+    if len(sites) != len(ids):
+        raise HTTPException(404, "One or more sites were not found")
+    await db.execute(update(UserSiteAssignment).where(
+        UserSiteAssignment.org_id == org_id, UserSiteAssignment.user_id == user_id,
+        UserSiteAssignment.status == "active",
+    ).values(status="inactive"))
+    for site in sites:
+        db.add(UserSiteAssignment(org_id=org_id, user_id=user_id, site_id=site.id,
+                                 assigned_date=date.today(), status="active", created_by=actor_id))
+    await db.commit()
+    return await get_user_sites(user_id, db, token_data)

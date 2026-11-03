@@ -1,3 +1,5 @@
+import PermissionGate from '@/components/PermissionGate';
+import { usePermission } from '@/hooks/usePermission';
 import { useEffect, useRef, useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
@@ -26,6 +28,7 @@ import { formatApiError } from '@/utils/errors';
 import { formatFileSize } from '@/utils/fileSize';
 import { LabeledInputField, LabeledSelectField, LabeledTextareaField } from '@/components/forms/labeled-fields';
 import { ID_TYPE_OPTIONS, RELATIONSHIP_OPTIONS } from '@/constants/contactOptions';
+import EmploymentTimeline from '@/components/employees/EmploymentTimeline';
 import ProfileCompletionWidget, { getTabCompletionPercent, TabStatusIcon } from '@/components/employees/ProfileCompletionWidget';
 
 const statusColors = {
@@ -109,6 +112,7 @@ const validateKinForm = (form) => {
 const EXTEND_ALLOWED_ROLES = new Set(['admin', 'hr', 'zone_manager']);
 
 const EmployeeDetail = () => {
+  const { isSiteManager } = usePermission();
   const { id } = useParams();
   const navigate = useNavigate();
   const queryClient = useQueryClient();
@@ -170,7 +174,7 @@ const EmployeeDetail = () => {
   const [activeTab, setActiveTab] = useState('profile');
 
   const employeeQuery = useQuery({ queryKey: ['employee', id], queryFn: () => employeeService.getById(id) });
-  const regionsQuery = useQuery({ queryKey: ['regions', 'employee-form'], queryFn: () => regionService.getAll({ status_filter: 'active' }) });
+  const regionsQuery = useQuery({ queryKey: ['regions', 'employee-form'], enabled: !isSiteManager, queryFn: () => regionService.getAll({ status_filter: 'active' }) });
   const regions = Array.isArray(regionsQuery.data) ? regionsQuery.data : regionsQuery.data?.data || [];
   const regionPlaceholder = regionsQuery.isLoading
     ? 'Loading regions...'
@@ -197,15 +201,20 @@ const EmployeeDetail = () => {
     queryFn: () => employeeService.getEmploymentPeriods(id),
     enabled: !!id,
   });
+  const statusHistoryQuery = useQuery({
+    queryKey: ['employee', id, 'status-history'],
+    queryFn: () => employeeService.getStatusHistory(id),
+    enabled: !!id,
+  });
   const allocationHistoryQuery = useQuery({
     queryKey: ['employee', id, 'allocation-history'],
     queryFn: () => allocationService.getEmployeeAllocationHistory(id),
-    enabled: !!id,
+    enabled: !!id && !isSiteManager,
   });
   const transferHistoryQuery = useQuery({
     queryKey: ['employee', id, 'transfer-history'],
     queryFn: () => allocationService.getEmployeeTransfers(id),
-    enabled: !!id,
+    enabled: !!id && !isSiteManager,
   });
   const completionQuery = useQuery({
     queryKey: ['employee', id, 'completion'],
@@ -589,7 +598,7 @@ const EmployeeDetail = () => {
               ) : (
                 <button
                   type="button"
-                  onClick={() => fileInputRef.current?.click()}
+                  onClick={() => { if (!isSiteManager) fileInputRef.current?.click(); }}
                   className="w-28 h-28 rounded-lg flex items-center justify-center text-white text-3xl font-semibold select-none focus:outline-none focus:ring-2 focus:ring-slate-900 focus:ring-offset-2"
                   style={{ backgroundColor: `hsl(${[...employee.full_name].reduce((a, c) => a + c.charCodeAt(0), 0) % 360}, 55%, 42%)` }}
                 >
@@ -601,8 +610,8 @@ const EmployeeDetail = () => {
                   <Loader2 className="w-5 h-5 text-white animate-spin" />
                 </div>
               )}
-              {!uploadPhoto.isPending && !photoLoading && (
-                <button type="button" onClick={() => fileInputRef.current?.click()} className="absolute bottom-2 right-2 h-9 w-9 rounded-md bg-black/70 opacity-0 group-hover:opacity-100 flex items-center justify-center transition-opacity focus:opacity-100 focus:outline-none focus:ring-2 focus:ring-white">
+              {!isSiteManager && !uploadPhoto.isPending && !photoLoading && (
+                <button type="button" onClick={() => { if (!isSiteManager) fileInputRef.current?.click(); }} className="absolute bottom-2 right-2 h-9 w-9 rounded-md bg-black/70 opacity-0 group-hover:opacity-100 flex items-center justify-center transition-opacity focus:opacity-100 focus:outline-none focus:ring-2 focus:ring-white">
                   <Camera className="w-4 h-4 text-white" />
                 </button>
               )}
@@ -621,32 +630,33 @@ const EmployeeDetail = () => {
             <div>
               <div className="flex items-center gap-3">
                 <h1 className="text-2xl font-bold tracking-tight text-slate-900">{employee.full_name}</h1>
-                <Badge variant="outline" className={statusColors[employee.employment_status]}>{statusLabels[employee.employment_status] || employee.employment_status}</Badge>
+                <Badge variant="outline" className={`text-sm px-3 py-1 ${statusColors[employee.employment_status] || ''}`}>{statusLabels[employee.employment_status] || employee.employment_status}</Badge>
               </div>
               <p className="text-slate-500 text-sm">{employee.employee_id} {employee.guard_no && `· Guard #${employee.guard_no}`}</p>
+              <p className="text-slate-500 text-sm">Employment Period {employee.total_employment_periods || 1} of {employee.total_employment_periods || 1}</p>
             </div>
           </div>
         </div>
         <div className="flex items-center gap-2">
           {editing ? (
             <>
-              <Button variant="outline" onClick={() => { setForm(employee); setEditing(false); }}>Cancel</Button>
-              <Button onClick={() => updateMutation.mutate(form)} className="bg-[#0F172A] hover:bg-slate-800">{updateMutation.isPending ? <Loader2 className="w-4 h-4 animate-spin" /> : <><Save className="w-4 h-4 mr-2" />Save</>}</Button>
+              <PermissionGate module="hr" action="edit"><Button variant="outline" onClick={() => { setForm(employee); setEditing(false); }}>Cancel</Button></PermissionGate>
+              <PermissionGate module="hr" action="edit"><Button onClick={() => updateMutation.mutate(form)} className="bg-[#0F172A] hover:bg-slate-800">{updateMutation.isPending ? <Loader2 className="w-4 h-4 animate-spin" /> : <><Save className="w-4 h-4 mr-2" />Save</>}</Button></PermissionGate>
             </>
           ) : (
             <>
               {['active', 'rehired'].includes(employee.employment_status) && (
-                <Button variant="outline" className="text-red-600 hover:text-red-700 hover:bg-red-50 border-red-200" onClick={() => setShowOffboardModal(true)}>
+                <PermissionGate module="hr" action="edit"><Button variant="outline" className="text-red-600 hover:text-red-700 hover:bg-red-50 border-red-200" onClick={() => setShowOffboardModal(true)}>
                   <XCircle className="w-4 h-4 mr-2" />Offboard
-                </Button>
+                </Button></PermissionGate>
               )}
               {['resigned', 'terminated', 'absconded', 'inactive'].includes(employee.employment_status) && (
-                <Button variant="outline" className="text-emerald-600 hover:text-emerald-700 hover:bg-emerald-50 border-emerald-200" onClick={() => setShowRehireModal(true)}>
+                <PermissionGate module="hr" action="edit"><Button variant="outline" className="text-emerald-600 hover:text-emerald-700 hover:bg-emerald-50 border-emerald-200" onClick={() => setShowRehireModal(true)}>
                   <CheckCircle className="w-4 h-4 mr-2" />Rehire
-                </Button>
+                </Button></PermissionGate>
               )}
-              <Button variant="outline" onClick={() => { setForm(employee); setEditing(true); }}>Edit</Button>
-              <Button variant="outline" className="text-red-600 hover:text-red-700 hover:bg-red-50" onClick={() => deleteMutation.mutate()}><Trash2 className="w-4 h-4 mr-2" />Delete</Button>
+              <PermissionGate module="hr" action="edit"><Button variant="outline" onClick={() => { setForm(employee); setEditing(true); }}>Edit</Button></PermissionGate>
+              <PermissionGate module="hr" action="edit"><Button variant="outline" className="text-red-600 hover:text-red-700 hover:bg-red-50" onClick={() => deleteMutation.mutate()}><Trash2 className="w-4 h-4 mr-2" />Delete</Button></PermissionGate>
             </>
           )}
         </div>
@@ -668,7 +678,7 @@ const EmployeeDetail = () => {
           <TabsTrigger value="contracts" className="data-[state=active]:border-b-2 data-[state=active]:border-[#0F172A] data-[state=active]:bg-transparent rounded-none px-4 py-3"><FileText className="w-4 h-4 mr-2" />Contracts<TabStatusIcon percent={getTabCompletionPercent(completionQuery.data?.sections, 'contracts')} /></TabsTrigger>
           <TabsTrigger value="assets" className="data-[state=active]:border-b-2 data-[state=active]:border-[#0F172A] data-[state=active]:bg-transparent rounded-none px-4 py-3"><Package className="w-4 h-4 mr-2" />Assets<TabStatusIcon percent={getTabCompletionPercent(completionQuery.data?.sections, 'assets')} /></TabsTrigger>
           <TabsTrigger value="documents" className="data-[state=active]:border-b-2 data-[state=active]:border-[#0F172A] data-[state=active]:bg-transparent rounded-none px-4 py-3"><File className="w-4 h-4 mr-2" />Documents<TabStatusIcon percent={getTabCompletionPercent(completionQuery.data?.sections, 'documents')} /></TabsTrigger>
-          <TabsTrigger value="allocation" className="data-[state=active]:border-b-2 data-[state=active]:border-[#0F172A] data-[state=active]:bg-transparent rounded-none px-4 py-3"><MapPin className="w-4 h-4 mr-2" />Allocation</TabsTrigger>
+          {!isSiteManager && <TabsTrigger value="allocation" className="data-[state=active]:border-b-2 data-[state=active]:border-[#0F172A] data-[state=active]:bg-transparent rounded-none px-4 py-3"><MapPin className="w-4 h-4 mr-2" />Allocation</TabsTrigger>}
         </TabsList>
 
         <TabsContent value="profile" className="mt-6">
@@ -713,40 +723,14 @@ const EmployeeDetail = () => {
         </TabsContent>
 
         <TabsContent value="history" className="mt-6 space-y-6">
-          {/* Employment periods timeline */}
+          {/* Employment timeline: periods with status changes inside */}
           <div>
-            <h3 className="text-base font-semibold text-slate-900 mb-3">Employment Periods</h3>
-            {periodsQuery.isLoading ? (
-              <div className="flex justify-center py-6"><Loader2 className="w-5 h-5 animate-spin text-slate-400" /></div>
-            ) : !periodsQuery.data?.length ? (
-              <Card><CardContent className="py-6 text-center text-slate-500 text-sm">No employment periods recorded</CardContent></Card>
-            ) : (
-              <div className="space-y-2">
-                {periodsQuery.data.map((period) => {
-                  const durationDays = period.end_date
-                    ? Math.round((new Date(period.end_date) - new Date(period.start_date)) / 86400000)
-                    : Math.round((new Date() - new Date(period.start_date)) / 86400000);
-                  return (
-                    <Card key={period.id} className={period.status === 'active' ? 'border-emerald-200' : ''}>
-                      <CardContent className="p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-                        <div className="flex items-center gap-3">
-                          <span className="inline-flex items-center justify-center w-7 h-7 rounded-full bg-slate-100 text-slate-600 text-xs font-semibold shrink-0">#{period.period_number}</span>
-                          <div>
-                            <p className="text-sm font-medium text-slate-900">
-                              {formatDate(period.start_date)} — {period.end_date ? formatDate(period.end_date) : <span className="text-emerald-600">Present</span>}
-                            </p>
-                            <p className="text-xs text-slate-500">{durationDays} day{durationDays !== 1 ? 's' : ''}{period.departure_reason && ` · Left: ${DEPARTURE_REASON_OPTIONS.find(o => o.value === period.departure_reason)?.label || period.departure_reason}`}</p>
-                          </div>
-                        </div>
-                        <Badge variant="outline" className={period.status === 'active' ? 'bg-emerald-50 text-emerald-700 border-emerald-200' : 'bg-slate-50 text-slate-500 border-slate-200'}>
-                          {period.status === 'active' ? 'Active' : 'Ended'}
-                        </Badge>
-                      </CardContent>
-                    </Card>
-                  );
-                })}
-              </div>
-            )}
+            <h3 className="text-base font-semibold text-slate-900 mb-3">Employment History</h3>
+            <EmploymentTimeline
+              periods={periodsQuery.data || []}
+              history={statusHistoryQuery.data || []}
+              loading={periodsQuery.isLoading || statusHistoryQuery.isLoading}
+            />
           </div>
           <div>
             <h3 className="text-base font-semibold text-slate-900 mb-3">Previous Employer History</h3>
@@ -758,11 +742,11 @@ const EmployeeDetail = () => {
               <Input type="date" value={historyForm.start_date} onChange={(event) => setHistoryForm((current) => ({ ...current, start_date: event.target.value }))} />
               <Input type="date" value={historyForm.end_date} onChange={(event) => setHistoryForm((current) => ({ ...current, end_date: event.target.value }))} />
               <Textarea className="md:col-span-2" placeholder="Notes" value={historyForm.notes} onChange={(event) => setHistoryForm((current) => ({ ...current, notes: event.target.value }))} />
-              <div className="md:col-span-2 flex justify-end"><Button disabled={historySaving} onClick={async () => { if (historySaving) return; setHistorySaving(true); try { await employeeService.addEmploymentHistory(id, historyForm); setHistoryForm({ employer_name: '', job_title: '', start_date: '', end_date: '', reason_for_leaving: '', notes: '' }); refresh('employment-history'); toast.success('History added'); } catch (error) { toast.error(formatApiError(error, 'Failed to add history')); } finally { setHistorySaving(false); } }}>{historySaving ? <><Loader2 className="w-4 h-4 mr-2 animate-spin" />Adding...</> : <><Plus className="w-4 h-4 mr-2" />Add</>}</Button></div>
+              <div className="md:col-span-2 flex justify-end"><PermissionGate module="hr" action="edit"><Button disabled={historySaving} onClick={async () => { if (historySaving) return; setHistorySaving(true); try { await employeeService.addEmploymentHistory(id, historyForm); setHistoryForm({ employer_name: '', job_title: '', start_date: '', end_date: '', reason_for_leaving: '', notes: '' }); refresh('employment-history'); toast.success('History added'); } catch (error) { toast.error(formatApiError(error, 'Failed to add history')); } finally { setHistorySaving(false); } }}>{historySaving ? <><Loader2 className="w-4 h-4 mr-2 animate-spin" />Adding...</> : <><Plus className="w-4 h-4 mr-2" />Add</>}</Button></PermissionGate></div>
             </CardContent>
           </Card>}
           <Section loading={historyQuery.isLoading} items={historyQuery.data} emptyText="No employment history" render={(item) => (
-            <Card key={item.id}><CardContent className="p-4 flex items-start justify-between"><div><p className="font-medium text-slate-900">{item.position}</p><p className="text-slate-500">{item.employer}</p></div>{editing && <Button variant="outline" size="sm" onClick={() => removeItem(employeeService.deleteEmploymentHistory(id, item.id), 'employment-history', 'History deleted')}><Trash2 className="w-4 h-4" /></Button>}</CardContent></Card>
+            <Card key={item.id}><CardContent className="p-4 flex items-start justify-between"><div><p className="font-medium text-slate-900">{item.position}</p><p className="text-slate-500">{item.employer}</p></div>{editing && <PermissionGate module="hr" action="edit"><Button variant="outline" size="sm" onClick={() => removeItem(employeeService.deleteEmploymentHistory(id, item.id), 'employment-history', 'History deleted')}><Trash2 className="w-4 h-4" /></Button></PermissionGate>}</CardContent></Card>
           )} />
           </div>
         </TabsContent>
@@ -775,11 +759,11 @@ const EmployeeDetail = () => {
               <Input placeholder="Branch" value={bankForm.bank_branch} onChange={(event) => setBankForm((current) => ({ ...current, bank_branch: event.target.value }))} />
               <Input placeholder="Account name" value={bankForm.account_name} onChange={(event) => setBankForm((current) => ({ ...current, account_name: event.target.value }))} />
               <Input placeholder="Account number" value={bankForm.account_number} onChange={(event) => setBankForm((current) => ({ ...current, account_number: event.target.value }))} />
-              <div className="md:col-span-2 flex justify-end"><Button disabled={bankSaving} onClick={async () => { if (bankSaving) return; setBankSaving(true); try { await employeeService.addBankAccount(id, bankForm); setBankForm({ bank_name: '', bank_branch: '', account_name: '', account_number: '' }); refresh('bank-accounts'); toast.success('Bank account added'); } catch (error) { toast.error(formatApiError(error, 'Failed to add bank account')); } finally { setBankSaving(false); } }}>{bankSaving ? <><Loader2 className="w-4 h-4 mr-2 animate-spin" />Adding...</> : <><Plus className="w-4 h-4 mr-2" />Add</>}</Button></div>
+              <div className="md:col-span-2 flex justify-end"><PermissionGate module="hr" action="edit"><Button disabled={bankSaving} onClick={async () => { if (bankSaving) return; setBankSaving(true); try { await employeeService.addBankAccount(id, bankForm); setBankForm({ bank_name: '', bank_branch: '', account_name: '', account_number: '' }); refresh('bank-accounts'); toast.success('Bank account added'); } catch (error) { toast.error(formatApiError(error, 'Failed to add bank account')); } finally { setBankSaving(false); } }}>{bankSaving ? <><Loader2 className="w-4 h-4 mr-2 animate-spin" />Adding...</> : <><Plus className="w-4 h-4 mr-2" />Add</>}</Button></PermissionGate></div>
             </CardContent>
           </Card>}
           <Section loading={bankQuery.isLoading} items={bankQuery.data} emptyText="No bank accounts" render={(item) => (
-            <Card key={item.id}><CardContent className="p-4 flex items-start justify-between"><div><p className="font-medium text-slate-900">{item.bank_name}</p><p className="text-slate-500">{item.account_name} · {item.account_number}</p></div>{editing && <Button variant="outline" size="sm" onClick={() => removeItem(employeeService.deleteBankAccount(id, item.id), 'bank-accounts', 'Bank account deleted')}><Trash2 className="w-4 h-4" /></Button>}</CardContent></Card>
+            <Card key={item.id}><CardContent className="p-4 flex items-start justify-between"><div><p className="font-medium text-slate-900">{item.bank_name}</p><p className="text-slate-500">{item.account_name} · {item.account_number}</p></div>{editing && <PermissionGate module="hr" action="edit"><Button variant="outline" size="sm" onClick={() => removeItem(employeeService.deleteBankAccount(id, item.id), 'bank-accounts', 'Bank account deleted')}><Trash2 className="w-4 h-4" /></Button></PermissionGate>}</CardContent></Card>
           )} />
         </TabsContent>
 
@@ -796,11 +780,11 @@ const EmployeeDetail = () => {
               <LabeledInputField id="referee-occupation" label="Occupation" value={refereeForm.occupation} onChange={(value) => updateRefereeField('occupation', value)} placeholder="Enter occupation" error={refereeErrors.occupation} required />
               <LabeledTextareaField id="referee-address" label="Address" value={refereeForm.address} onChange={(value) => updateRefereeField('address', value)} placeholder="Enter address" error={refereeErrors.address} required className="md:col-span-2" rows={2} />
               <LabeledTextareaField id="referee-notes" label="Notes" value={refereeForm.notes} onChange={(value) => updateRefereeField('notes', value)} placeholder="Optional notes" className="md:col-span-2" rows={3} />
-              <div className="md:col-span-2 flex justify-end"><Button onClick={submitReferee} disabled={refereeSaving}>{refereeSaving ? <><Loader2 className="w-4 h-4 mr-2 animate-spin" />Adding...</> : <><Plus className="w-4 h-4 mr-2" />Add</>}</Button></div>
+              <div className="md:col-span-2 flex justify-end"><PermissionGate module="hr" action="edit"><Button onClick={submitReferee} disabled={refereeSaving}>{refereeSaving ? <><Loader2 className="w-4 h-4 mr-2 animate-spin" />Adding...</> : <><Plus className="w-4 h-4 mr-2" />Add</>}</Button></PermissionGate></div>
             </CardContent>
           </Card>}
           <Section loading={refereesQuery.isLoading} items={refereesQuery.data} emptyText="No referees" render={(item) => (
-            <Card key={item.id}><CardContent className="p-4 flex items-start justify-between gap-4"><div><p className="font-medium text-slate-900">{item.full_name}</p><p className="text-slate-500">{RELATIONSHIP_LABELS[item.referee_relationship] || item.referee_relationship} · {item.phone_number}</p><p className="text-sm text-slate-500">{ID_TYPE_LABELS[item.id_type] || item.id_type} · {item.id_number}</p><p className="text-sm text-slate-500">{item.occupation} · {item.address}</p></div>{editing && <Button variant="outline" size="sm" onClick={() => removeItem(employeeService.deleteReferee(id, item.id), 'referees', 'Referee deleted')}><Trash2 className="w-4 h-4" /></Button>}</CardContent></Card>
+            <Card key={item.id}><CardContent className="p-4 flex items-start justify-between gap-4"><div><p className="font-medium text-slate-900">{item.full_name}</p><p className="text-slate-500">{RELATIONSHIP_LABELS[item.referee_relationship] || item.referee_relationship} · {item.phone_number}</p><p className="text-sm text-slate-500">{ID_TYPE_LABELS[item.id_type] || item.id_type} · {item.id_number}</p><p className="text-sm text-slate-500">{item.occupation} · {item.address}</p></div>{editing && <PermissionGate module="hr" action="edit"><Button variant="outline" size="sm" onClick={() => removeItem(employeeService.deleteReferee(id, item.id), 'referees', 'Referee deleted')}><Trash2 className="w-4 h-4" /></Button></PermissionGate>}</CardContent></Card>
           )} />
         </TabsContent>
 
@@ -817,11 +801,11 @@ const EmployeeDetail = () => {
               <LabeledInputField id="kin-occupation" label="Occupation" value={kinForm.occupation} onChange={(value) => updateKinField('occupation', value)} placeholder="Enter occupation" error={kinErrors.occupation} required />
               <LabeledTextareaField id="kin-address" label="Address" value={kinForm.address} onChange={(value) => updateKinField('address', value)} placeholder="Enter address" error={kinErrors.address} required className="md:col-span-2" rows={2} />
               <LabeledTextareaField id="kin-notes" label="Notes" value={kinForm.notes} onChange={(value) => updateKinField('notes', value)} placeholder="Optional notes" className="md:col-span-2" rows={3} />
-              <div className="md:col-span-2 flex justify-end"><Button onClick={submitNextOfKin} disabled={kinSaving}>{kinSaving ? <><Loader2 className="w-4 h-4 mr-2 animate-spin" />Adding...</> : <><Plus className="w-4 h-4 mr-2" />Add</>}</Button></div>
+              <div className="md:col-span-2 flex justify-end"><PermissionGate module="hr" action="edit"><Button onClick={submitNextOfKin} disabled={kinSaving}>{kinSaving ? <><Loader2 className="w-4 h-4 mr-2 animate-spin" />Adding...</> : <><Plus className="w-4 h-4 mr-2" />Add</>}</Button></PermissionGate></div>
             </CardContent>
           </Card>}
           <Section loading={kinQuery.isLoading} items={kinQuery.data} emptyText="No next of kin" render={(item) => (
-            <Card key={item.id}><CardContent className="p-4 flex items-start justify-between gap-4"><div><p className="font-medium text-slate-900">{item.full_name}</p><p className="text-slate-500">{RELATIONSHIP_LABELS[item.kin_relationship] || item.kin_relationship} · {item.phone_1}</p><p className="text-sm text-slate-500">{ID_TYPE_LABELS[item.id_type] || item.id_type} · {item.id_number}</p><p className="text-sm text-slate-500">{item.occupation || '-'} · {item.address}</p></div>{editing && <Button variant="outline" size="sm" onClick={() => removeItem(employeeService.deleteNextOfKin(id, item.id), 'next-of-kin', 'Next of kin deleted')}><Trash2 className="w-4 h-4" /></Button>}</CardContent></Card>
+            <Card key={item.id}><CardContent className="p-4 flex items-start justify-between gap-4"><div><p className="font-medium text-slate-900">{item.full_name}</p><p className="text-slate-500">{RELATIONSHIP_LABELS[item.kin_relationship] || item.kin_relationship} · {item.phone_1}</p><p className="text-sm text-slate-500">{ID_TYPE_LABELS[item.id_type] || item.id_type} · {item.id_number}</p><p className="text-sm text-slate-500">{item.occupation || '-'} · {item.address}</p></div>{editing && <PermissionGate module="hr" action="edit"><Button variant="outline" size="sm" onClick={() => removeItem(employeeService.deleteNextOfKin(id, item.id), 'next-of-kin', 'Next of kin deleted')}><Trash2 className="w-4 h-4" /></Button></PermissionGate>}</CardContent></Card>
           )} />
         </TabsContent>
 
@@ -870,10 +854,10 @@ const EmployeeDetail = () => {
                     <Input type="date" value={terminateForm.termination_date || new Date().toISOString().split('T')[0]} onChange={e => setTerminateForm(f => ({ ...f, termination_date: e.target.value }))} />
                   </div>
                   <div className="flex gap-3 justify-end pt-2">
-                    <Button variant="outline" onClick={() => setTerminateTarget(null)}>Cancel</Button>
-                    <Button className="bg-red-600 hover:bg-red-700 text-white" onClick={submitTerminate} disabled={terminateSaving}>
+                    <PermissionGate module="hr" action="edit"><Button variant="outline" onClick={() => setTerminateTarget(null)}>Cancel</Button></PermissionGate>
+                    <PermissionGate module="hr" action="edit"><Button className="bg-red-600 hover:bg-red-700 text-white" onClick={submitTerminate} disabled={terminateSaving}>
                       {terminateSaving ? <Loader2 className="w-4 h-4 animate-spin" /> : <><XCircle className="w-4 h-4 mr-2" />Terminate Contract</>}
-                    </Button>
+                    </Button></PermissionGate>
                   </div>
                 </CardContent>
               </Card>
@@ -971,10 +955,10 @@ const EmployeeDetail = () => {
                   )}
 
                   <div className="flex gap-3 justify-end pt-2">
-                    <Button variant="outline" onClick={() => setExtendTarget(null)}>Cancel</Button>
-                    <Button className="bg-blue-600 hover:bg-blue-700 text-white" onClick={submitExtend} disabled={extendSaving}>
+                    <PermissionGate module="hr" action="edit"><Button variant="outline" onClick={() => setExtendTarget(null)}>Cancel</Button></PermissionGate>
+                    <PermissionGate module="hr" action="edit"><Button className="bg-blue-600 hover:bg-blue-700 text-white" onClick={submitExtend} disabled={extendSaving}>
                       {extendSaving ? <Loader2 className="w-4 h-4 animate-spin" /> : 'Extend Contract'}
-                    </Button>
+                    </Button></PermissionGate>
                   </div>
 
                   <p className="text-xs text-slate-400 text-center">
@@ -1015,18 +999,18 @@ const EmployeeDetail = () => {
                   <div className="flex gap-2 flex-shrink-0">
                     {editingContractId === activeContract.id ? (
                       <>
-                        <Button size="sm" variant="outline" onClick={() => setEditingContractId(null)}>Cancel</Button>
-                        <Button size="sm" className="bg-[#0F172A] hover:bg-slate-800" onClick={submitContractEdit} disabled={contractEditSaving}>
+                        <PermissionGate module="hr" action="edit"><Button size="sm" variant="outline" onClick={() => setEditingContractId(null)}>Cancel</Button></PermissionGate>
+                        <PermissionGate module="hr" action="edit"><Button size="sm" className="bg-[#0F172A] hover:bg-slate-800" onClick={submitContractEdit} disabled={contractEditSaving}>
                           {contractEditSaving ? <Loader2 className="w-3 h-3 animate-spin" /> : <><Save className="w-3 h-3 mr-1" />Save</>}
-                        </Button>
+                        </Button></PermissionGate>
                       </>
                     ) : (
                       <>
-                        <Button size="sm" variant="outline" onClick={() => { setEditingContractId(activeContract.id); setContractEditForm({ salary_amount: String(activeContract.salary_amount || ''), notes: activeContract.notes || '' }); }}>Edit</Button>
+                        <PermissionGate module="hr" action="edit"><Button size="sm" variant="outline" onClick={() => { setEditingContractId(activeContract.id); setContractEditForm({ salary_amount: String(activeContract.salary_amount || ''), notes: activeContract.notes || '' }); }}>Edit</Button></PermissionGate>
                         {canExtend && (
-                          <Button size="sm" variant="outline" className="text-blue-600 hover:text-blue-700 hover:bg-blue-50" onClick={() => openExtend(activeContract)}>Extend</Button>
+                          <PermissionGate module="hr" action="edit"><Button size="sm" variant="outline" className="text-blue-600 hover:text-blue-700 hover:bg-blue-50" onClick={() => openExtend(activeContract)}>Extend</Button></PermissionGate>
                         )}
-                        <Button size="sm" variant="outline" className="text-red-600 hover:text-red-700 hover:bg-red-50" onClick={() => setTerminateTarget(activeContract)}>Terminate</Button>
+                        <PermissionGate module="hr" action="edit"><Button size="sm" variant="outline" className="text-red-600 hover:text-red-700 hover:bg-red-50" onClick={() => setTerminateTarget(activeContract)}>Terminate</Button></PermissionGate>
                       </>
                     )}
                   </div>
@@ -1067,9 +1051,9 @@ const EmployeeDetail = () => {
 
           {/* New / Renew Contract Form */}
           {!showContractForm ? (
-            <Button variant="outline" onClick={() => { setShowContractForm(true); setRenewingContractId(null); setContractForm(DEFAULT_CONTRACT_FORM); }} className="w-full">
+            <PermissionGate module="hr" action="edit"><Button variant="outline" onClick={() => { setShowContractForm(true); setRenewingContractId(null); setContractForm(DEFAULT_CONTRACT_FORM); }} className="w-full">
               <Plus className="w-4 h-4 mr-2" />New Contract
-            </Button>
+            </Button></PermissionGate>
           ) : (
             <Card>
               <CardHeader className="pb-3">
@@ -1144,10 +1128,10 @@ const EmployeeDetail = () => {
                   </div>
                 </div>
                 <div className="flex justify-end gap-2 pt-2">
-                  <Button variant="outline" onClick={() => { setShowContractForm(false); setRenewingContractId(null); setContractForm(DEFAULT_CONTRACT_FORM); }}>Cancel</Button>
-                  <Button className="bg-[#0F172A] hover:bg-slate-800" onClick={submitContractForm} disabled={contractFormSaving}>
+                  <PermissionGate module="hr" action="edit"><Button variant="outline" onClick={() => { setShowContractForm(false); setRenewingContractId(null); setContractForm(DEFAULT_CONTRACT_FORM); }}>Cancel</Button></PermissionGate>
+                  <PermissionGate module="hr" action="edit"><Button className="bg-[#0F172A] hover:bg-slate-800" onClick={submitContractForm} disabled={contractFormSaving}>
                     {contractFormSaving ? <Loader2 className="w-4 h-4 animate-spin" /> : <><Save className="w-4 h-4 mr-2" />{renewingContractId ? 'Renew Contract' : 'Save Contract'}</>}
-                  </Button>
+                  </Button></PermissionGate>
                 </div>
               </CardContent>
             </Card>
@@ -1190,7 +1174,7 @@ const EmployeeDetail = () => {
                         )}
                       </div>
                       {['expired', 'terminated', 'mutual_termination'].includes(contract.status) && !showContractForm && (
-                        <Button size="sm" variant="outline" className="flex-shrink-0" onClick={() => openRenew(contract)}>Renew</Button>
+                        <PermissionGate module="hr" action="edit"><Button size="sm" variant="outline" className="flex-shrink-0" onClick={() => openRenew(contract)}>Renew</Button></PermissionGate>
                       )}
                     </div>
                   </CardContent>
@@ -1320,7 +1304,7 @@ const EmployeeDetail = () => {
                                   <Badge className="bg-red-100 text-red-700 text-[10px]">Required</Badge>
                                   {m.item_name}
                                 </span>
-                                <Button size="sm" variant="outline" onClick={() => selectItemForIssue(m.item_id)}>Issue Now</Button>
+                                <PermissionGate module="hr" action="edit"><Button size="sm" variant="outline" onClick={() => selectItemForIssue(m.item_id)}>Issue Now</Button></PermissionGate>
                               </div>
                             ))}
                           </div>
@@ -1333,7 +1317,7 @@ const EmployeeDetail = () => {
                                   <Badge className="bg-slate-100 text-slate-600 text-[10px]">Optional</Badge>
                                   {m.item_name}
                                 </span>
-                                <Button size="sm" variant="outline" onClick={() => selectItemForIssue(m.item_id)}>Issue Now</Button>
+                                <PermissionGate module="hr" action="edit"><Button size="sm" variant="outline" onClick={() => selectItemForIssue(m.item_id)}>Issue Now</Button></PermissionGate>
                               </div>
                             ))}
                           </div>
@@ -1391,7 +1375,7 @@ const EmployeeDetail = () => {
                                   </div>
                                 </td>
                                 <td className="px-3 py-2.5 text-right">
-                                  <Button size="sm" variant="outline" onClick={() => openReturnModalFor(a.issuance_id, a.quantity_outstanding)}>Return</Button>
+                                  <PermissionGate module="hr" action="edit"><Button size="sm" variant="outline" onClick={() => openReturnModalFor(a.issuance_id, a.quantity_outstanding)}>Return</Button></PermissionGate>
                                 </td>
                               </tr>
                             ))}
@@ -1402,7 +1386,7 @@ const EmployeeDetail = () => {
                   </div>
                 </div>
 
-                {/* RIGHT COLUMN */}
+<PermissionGate module="assets" action="create">                {/* RIGHT COLUMN */}
                 <Card>
                   <CardContent className="p-5 space-y-3">
                     <h3 className="text-base font-semibold text-slate-900">Issue Asset to {employee?.first_name} {employee?.last_name}</h3>
@@ -1516,7 +1500,7 @@ const EmployeeDetail = () => {
                       Issue to {employee?.first_name}
                     </LoadingButton>
                   </CardContent>
-                </Card>
+                </Card></PermissionGate>
               </div>
             );
           })()}
@@ -1531,9 +1515,9 @@ const EmployeeDetail = () => {
                 <span className="text-xs bg-slate-100 text-slate-600 rounded-full px-2 py-0.5 font-medium">{documentsQuery.data.length}</span>
               )}
             </div>
-            <Button className="bg-[#0F172A] hover:bg-slate-800" onClick={() => { setUploadForm({ file: null, document_type: '', title: '', notes: '' }); setUploadErrors({}); setShowUploadModal(true); }}>
+            <PermissionGate module="hr" action="edit"><Button className="bg-[#0F172A] hover:bg-slate-800" onClick={() => { setUploadForm({ file: null, document_type: '', title: '', notes: '' }); setUploadErrors({}); setShowUploadModal(true); }}>
               <Upload className="w-4 h-4 mr-2" /> Upload Document
-            </Button>
+            </Button></PermissionGate>
           </div>
 
           {/* Document type filter tabs */}
@@ -1569,9 +1553,9 @@ const EmployeeDetail = () => {
               <Card><CardContent className="py-12 text-center">
                 <File className="w-10 h-10 text-slate-300 mx-auto mb-3" />
                 <p className="text-slate-500 mb-4">No documents uploaded yet</p>
-                <Button className="bg-[#0F172A] hover:bg-slate-800" onClick={() => { setUploadForm({ file: null, document_type: '', title: '', notes: '' }); setUploadErrors({}); setShowUploadModal(true); }}>
+                <PermissionGate module="hr" action="edit"><Button className="bg-[#0F172A] hover:bg-slate-800" onClick={() => { setUploadForm({ file: null, document_type: '', title: '', notes: '' }); setUploadErrors({}); setShowUploadModal(true); }}>
                   <Upload className="w-4 h-4 mr-2" /> Upload Document
-                </Button>
+                </Button></PermissionGate>
               </CardContent></Card>
             );
             const DOC_TYPE_LABELS = {
@@ -1627,7 +1611,7 @@ const EmployeeDetail = () => {
                               </Button>
                             </>
                           )}
-                          <Button
+                          <PermissionGate module="hr" action="edit"><Button
                             size="sm" variant="ghost"
                             className="text-red-600 hover:text-red-700 hover:bg-red-50" title="Delete"
                             disabled={deletingDocId === doc.id}
@@ -1647,7 +1631,7 @@ const EmployeeDetail = () => {
                             }}
                           >
                             {deletingDocId === doc.id ? <Loader2 className="w-3 h-3 animate-spin" /> : <Trash2 className="w-3 h-3" />}
-                          </Button>
+                          </Button></PermissionGate>
                         </div>
                       </div>
                     </CardContent>
@@ -1896,10 +1880,10 @@ const EmployeeDetail = () => {
                       Terminate active contract
                     </label>
                     <div className="flex gap-2 pt-2">
-                      <Button className="bg-red-600 hover:bg-red-700 text-white" onClick={handleStep1Next}>
+                      <PermissionGate module="hr" action="edit"><Button className="bg-red-600 hover:bg-red-700 text-white" onClick={handleStep1Next}>
                         Next →
-                      </Button>
-                      <Button variant="outline" onClick={closeModal}>Cancel</Button>
+                      </Button></PermissionGate>
+                      <PermissionGate module="hr" action="edit"><Button variant="outline" onClick={closeModal}>Cancel</Button></PermissionGate>
                     </div>
                   </>
                 )}
@@ -1954,8 +1938,8 @@ const EmployeeDetail = () => {
                       );
                     })}
                     <div className="flex gap-2 pt-2">
-                      <Button className="bg-red-600 hover:bg-red-700 text-white" onClick={handleStep2Next}>Next →</Button>
-                      <Button variant="outline" onClick={() => setOffboardStep(1)}>← Back</Button>
+                      <PermissionGate module="hr" action="edit"><Button className="bg-red-600 hover:bg-red-700 text-white" onClick={handleStep2Next}>Next →</Button></PermissionGate>
+                      <PermissionGate module="hr" action="edit"><Button variant="outline" onClick={() => setOffboardStep(1)}>← Back</Button></PermissionGate>
                     </div>
                   </>
                 )}
@@ -2024,15 +2008,15 @@ const EmployeeDetail = () => {
                     </div>
 
                     <div className="flex gap-2 pt-2">
-                      <Button
+                      <PermissionGate module="hr" action="edit"><Button
                         className="bg-red-600 hover:bg-red-700 text-white"
                         disabled={offboardMutation.isPending}
                         onClick={handleSubmit}
                       >
                         {offboardMutation.isPending ? <Loader2 className="w-4 h-4 animate-spin mr-2" /> : <XCircle className="w-4 h-4 mr-2" />}
                         Confirm Offboarding
-                      </Button>
-                      <Button variant="outline" onClick={() => setOffboardStep(showAssetStep ? 2 : 1)}>← Back</Button>
+                      </Button></PermissionGate>
+                      <PermissionGate module="hr" action="edit"><Button variant="outline" onClick={() => setOffboardStep(showAssetStep ? 2 : 1)}>← Back</Button></PermissionGate>
                     </div>
                   </>
                 )}
@@ -2068,7 +2052,7 @@ const EmployeeDetail = () => {
                 <Input value={rehireForm.notes} onChange={e => setRehireForm(f => ({ ...f, notes: e.target.value }))} placeholder="Optional notes" />
               </div>
               <div className="flex gap-2 pt-2">
-                <Button
+                <PermissionGate module="hr" action="edit"><Button
                   className="bg-emerald-600 hover:bg-emerald-700 text-white"
                   disabled={rehireMutation.isPending}
                   onClick={() => {
@@ -2078,8 +2062,8 @@ const EmployeeDetail = () => {
                 >
                   {rehireMutation.isPending ? <Loader2 className="w-4 h-4 animate-spin mr-2" /> : <CheckCircle className="w-4 h-4 mr-2" />}
                   Rehire
-                </Button>
-                <Button variant="outline" onClick={() => { setShowRehireModal(false); setRehireForm({ rehire_date: '', notes: '' }); }}>Cancel</Button>
+                </Button></PermissionGate>
+                <PermissionGate module="hr" action="edit"><Button variant="outline" onClick={() => { setShowRehireModal(false); setRehireForm({ rehire_date: '', notes: '' }); }}>Cancel</Button></PermissionGate>
               </div>
             </CardContent>
           </Card>
@@ -2110,15 +2094,15 @@ const EmployeeDetail = () => {
               )}
             </div>
             <div className="flex flex-col-reverse gap-2 border-t px-4 py-3 sm:flex-row sm:justify-end">
-              <Button variant="outline" onClick={() => fileInputRef.current?.click()} disabled={uploadPhoto.isPending || deletePhoto.isPending}>
+              <PermissionGate module="hr" action="edit"><Button variant="outline" onClick={() => { if (!isSiteManager) fileInputRef.current?.click(); }} disabled={uploadPhoto.isPending || deletePhoto.isPending}>
                 {uploadPhoto.isPending ? <Loader2 className="w-4 h-4 mr-2 animate-spin" /> : <Upload className="w-4 h-4 mr-2" />}
                 {avatarSrc ? 'Upload Another' : 'Upload Photo'}
-              </Button>
+              </Button></PermissionGate>
               {avatarSrc && (
-                <Button variant="outline" className="text-red-600 hover:text-red-700 hover:bg-red-50" onClick={() => deletePhoto.mutate()} disabled={uploadPhoto.isPending || deletePhoto.isPending}>
+                <PermissionGate module="hr" action="edit"><Button variant="outline" className="text-red-600 hover:text-red-700 hover:bg-red-50" onClick={() => deletePhoto.mutate()} disabled={uploadPhoto.isPending || deletePhoto.isPending}>
                   {deletePhoto.isPending ? <Loader2 className="w-4 h-4 mr-2 animate-spin" /> : <Trash2 className="w-4 h-4 mr-2" />}
                   Remove
-                </Button>
+                </Button></PermissionGate>
               )}
             </div>
           </div>
@@ -2248,15 +2232,15 @@ const EmployeeDetail = () => {
                   <span className="flex items-center gap-1.5"><span className="w-2 h-2 rounded-full bg-slate-300 inline-block" />Outstanding: <strong>{outstanding.length}</strong></span>
                 </div>
                 <div className="flex gap-2">
-                  <Button
+                  <PermissionGate module="hr" action="edit"><Button
                     className="bg-[#0F172A] hover:bg-slate-800"
                     disabled={bulkReturnMutation.isPending}
                     onClick={handleSubmit}
                   >
                     {bulkReturnMutation.isPending ? <Loader2 className="w-4 h-4 animate-spin mr-2" /> : <ArrowRightLeft className="w-4 h-4 mr-2" />}
                     Confirm Return
-                  </Button>
-                  <Button variant="outline" onClick={() => { setShowReturnModal(false); setReturnState({}); }}>Cancel</Button>
+                  </Button></PermissionGate>
+                  <PermissionGate module="hr" action="edit"><Button variant="outline" onClick={() => { setShowReturnModal(false); setReturnState({}); }}>Cancel</Button></PermissionGate>
                 </div>
               </div>
             </div>
@@ -2347,7 +2331,7 @@ const EmployeeDetail = () => {
               )}
 
               <div className="flex gap-2 pt-2">
-                <Button
+                <PermissionGate module="hr" action="edit"><Button
                   className="bg-[#0F172A] hover:bg-slate-800"
                   disabled={uploadProgress}
                   onClick={async () => {
@@ -2371,8 +2355,8 @@ const EmployeeDetail = () => {
                 >
                   {uploadProgress ? <Loader2 className="w-4 h-4 animate-spin mr-2" /> : <Upload className="w-4 h-4 mr-2" />}
                   Upload
-                </Button>
-                <Button variant="outline" onClick={() => setShowUploadModal(false)}>Cancel</Button>
+                </Button></PermissionGate>
+                <PermissionGate module="hr" action="edit"><Button variant="outline" onClick={() => setShowUploadModal(false)}>Cancel</Button></PermissionGate>
               </div>
             </div>
           </div>

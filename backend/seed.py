@@ -6,7 +6,7 @@ import sys
 from datetime import date
 from pathlib import Path
 from dotenv import load_dotenv
-from sqlalchemy import select
+from sqlalchemy import select, or_
 
 # Add parent directory to path for imports
 sys.path.insert(0, str(Path(__file__).parent))
@@ -94,6 +94,24 @@ async def seed_database():
                 print("Committed organization and admin user")
             else:
                 print("Skipping organization and user creation (already exist)")
+
+            # Seed system permissions for every organization, including existing tenants.
+            from models.auth import Role
+            from middleware.permissions import SITE_MANAGER_PERMISSIONS
+            organizations = (await db.execute(select(Organization))).scalars().all()
+            for tenant in organizations:
+                role = (await db.execute(select(Role).where(
+                    Role.org_id == tenant.id, or_(Role.role_slug == "site_manager",
+                        (Role.is_system.is_(True)) & (Role.name.in_(["site_manager", "Site Manager"]))),
+                ))).scalar_one_or_none()
+                if role is not None:
+                    role.role_slug = "site_manager"
+                    role.is_system = True
+                    role.permissions = SITE_MANAGER_PERMISSIONS
+                else:
+                    db.add(Role(org_id=tenant.id, role_slug="site_manager", name="Site Manager",
+                                is_system=True, permissions=SITE_MANAGER_PERMISSIONS))
+            await db.commit()
 
             # ---- Zones & Regions ----
             try:

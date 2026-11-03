@@ -10,6 +10,7 @@ class UserRole(str, enum.Enum):
     DIRECTOR = "director"
     HR = "hr"
     ZONE_MANAGER = "zone_manager"
+    SITE_MANAGER = "site_manager"
     MANAGER = "manager"
     SUPERVISOR = "supervisor"
     GUARD = "guard"

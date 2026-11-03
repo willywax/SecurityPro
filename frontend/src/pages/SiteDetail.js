@@ -1,3 +1,5 @@
+import PermissionGate from '@/components/PermissionGate';
+import { usePermission } from '@/hooks/usePermission';
 import { useEffect, useState } from 'react';
 import { useNavigate, useParams, Link } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
@@ -33,6 +35,7 @@ const formatDate = (v) => (v ? new Date(v).toLocaleDateString() : '-');
 const APPROVER_ROLES = new Set(['admin', 'director', 'manager']);
 
 const SiteDetail = () => {
+  const { isSiteManager } = usePermission();
   const { id } = useParams();
   const navigate = useNavigate();
   const queryClient = useQueryClient();
@@ -76,7 +79,7 @@ const SiteDetail = () => {
     staleTime: 30000,
   });
   const searchedClients = clientSearch.length >= 2 ? (clientSearchQuery.data?.data || []) : [];
-  const regionsQuery = useQuery({ queryKey: ['regions', 'site-form'], queryFn: () => regionService.getAll({ status_filter: 'active' }) });
+  const regionsQuery = useQuery({ queryKey: ['regions', 'site-form'], enabled: !isSiteManager, queryFn: () => regionService.getAll({ status_filter: 'active' }) });
   const regions = Array.isArray(regionsQuery.data) ? regionsQuery.data : regionsQuery.data?.data || [];
   const regionPlaceholder = regionsQuery.isLoading ? 'Loading regions...' : regionsQuery.isError ? 'Failed to load regions' : regions.length === 0 ? 'No active regions available' : 'Select region';
   const siteQuery = useQuery({ queryKey: ['site', id], queryFn: () => siteService.getById(id), enabled: !isCreate });
@@ -258,14 +261,14 @@ const SiteDetail = () => {
         <Label>Client</Label>
         <Popover open={clientComboOpen} onOpenChange={setClientComboOpen}>
           <PopoverTrigger asChild>
-            <Button
+            <PermissionGate module="sites" action="edit"><Button
               type="button"
               variant="outline"
               className={cn('w-full justify-between font-normal', !formData.client_id && 'text-slate-500', errors.client_id ? 'border-red-500' : '')}
             >
               <span className="truncate">{formData.client_id ? selectedClientLabel || 'Selected' : 'Search clients...'}</span>
               <ChevronsUpDown className="ml-2 h-4 w-4 shrink-0 opacity-50" />
-            </Button>
+            </Button></PermissionGate>
           </PopoverTrigger>
           <PopoverContent className="w-[--radix-popover-trigger-width] p-0" align="start">
             <Command>
@@ -347,16 +350,16 @@ const SiteDetail = () => {
         </div>
         <div className="flex items-center gap-2 flex-wrap">
           {!isCreate && !editing && !isInactive && !isPending && (
-            <Button
+            <PermissionGate module="sites" action="edit"><Button
               variant="outline"
               className="text-amber-700 border-amber-300 hover:bg-amber-50"
               onClick={() => setShowRequestModal(true)}
             >
               <PowerOff className="w-4 h-4 mr-2" />Request Deactivation
-            </Button>
+            </Button></PermissionGate>
           )}
           {!isCreate && !editing && isInactive && isApprover && (
-            <Button
+            <PermissionGate module="sites" action="edit"><Button
               variant="outline"
               className="text-emerald-700 border-emerald-300 hover:bg-emerald-50"
               disabled={reactivateMutation.isPending}
@@ -364,19 +367,19 @@ const SiteDetail = () => {
             >
               {reactivateMutation.isPending ? <Loader2 className="w-4 h-4 mr-2 animate-spin" /> : <Power className="w-4 h-4 mr-2" />}
               Reactivate
-            </Button>
+            </Button></PermissionGate>
           )}
           {editing ? (
             <>
-              <Button variant="outline" onClick={() => { setErrors({}); if (isCreate) navigate('/sites'); else { setFormData(site); setEditing(false); } }}>Cancel</Button>
-              <Button onClick={() => { if (!validateForm()) return; saveMutation.mutate(normalizePayload(formData)); }} disabled={saveMutation.isPending} className="bg-[#0F172A] hover:bg-slate-800">
+              <PermissionGate module="sites" action="edit"><Button variant="outline" onClick={() => { setErrors({}); if (isCreate) navigate('/sites'); else { setFormData(site); setEditing(false); } }}>Cancel</Button></PermissionGate>
+              <PermissionGate module="sites" action="edit"><Button onClick={() => { if (!validateForm()) return; saveMutation.mutate(normalizePayload(formData)); }} disabled={saveMutation.isPending} className="bg-[#0F172A] hover:bg-slate-800">
                 {saveMutation.isPending ? <><Loader2 className="w-4 h-4 mr-2 animate-spin" />Saving...</> : <><Save className="w-4 h-4 mr-2" />{isCreate ? 'Create Site' : 'Save Changes'}</>}
-              </Button>
+              </Button></PermissionGate>
             </>
           ) : (
             <>
-              <Button variant="outline" onClick={() => setEditing(true)}><Edit className="w-4 h-4 mr-2" />Edit</Button>
-              <Button variant="outline" className="text-red-600 hover:text-red-700 hover:bg-red-50" onClick={() => deleteMutation.mutate()}><Trash2 className="w-4 h-4 mr-2" />Delete</Button>
+              <PermissionGate module="sites" action="edit"><Button variant="outline" onClick={() => setEditing(true)}><Edit className="w-4 h-4 mr-2" />Edit</Button></PermissionGate>
+              <PermissionGate module="sites" action="edit"><Button variant="outline" className="text-red-600 hover:text-red-700 hover:bg-red-50" onClick={() => deleteMutation.mutate()}><Trash2 className="w-4 h-4 mr-2" />Delete</Button></PermissionGate>
             </>
           )}
         </div>
@@ -408,20 +411,20 @@ const SiteDetail = () => {
           </div>
           {isApprover && (
             <div className="flex gap-2">
-              <Button
+              <PermissionGate module="sites" action="edit"><Button
                 size="sm"
                 className="bg-red-600 hover:bg-red-700 text-white"
                 onClick={() => setShowApproveModal(true)}
               >
                 Approve
-              </Button>
-              <Button
+              </Button></PermissionGate>
+              <PermissionGate module="sites" action="edit"><Button
                 size="sm"
                 variant="outline"
                 onClick={() => setShowRejectModal(true)}
               >
                 Reject
-              </Button>
+              </Button></PermissionGate>
             </div>
           )}
         </div>
@@ -463,10 +466,10 @@ const SiteDetail = () => {
                   <>
                     {infoForm}
                     <div className="flex gap-2 mt-4">
-                      <Button onClick={() => { if (!validateForm()) return; saveMutation.mutate(normalizePayload(formData)); }} disabled={saveMutation.isPending} className="bg-[#0F172A] hover:bg-slate-800">
+                      <PermissionGate module="sites" action="edit"><Button onClick={() => { if (!validateForm()) return; saveMutation.mutate(normalizePayload(formData)); }} disabled={saveMutation.isPending} className="bg-[#0F172A] hover:bg-slate-800">
                         {saveMutation.isPending ? <Loader2 className="w-4 h-4 animate-spin mr-2" /> : <Save className="w-4 h-4 mr-2" />}Save
-                      </Button>
-                      <Button variant="outline" onClick={() => { setErrors({}); setFormData(site); setEditing(false); }}>Cancel</Button>
+                      </Button></PermissionGate>
+                      <PermissionGate module="sites" action="edit"><Button variant="outline" onClick={() => { setErrors({}); setFormData(site); setEditing(false); }}>Cancel</Button></PermissionGate>
                     </div>
                   </>
                 ) : (
@@ -490,9 +493,9 @@ const SiteDetail = () => {
             <div className="flex items-center justify-between mb-4">
               <h3 className="text-base font-semibold text-slate-900">Allocated Guards</h3>
               {!isInactive && (
-                <Button className="bg-[#0F172A] hover:bg-slate-800" onClick={() => setShowAssignModal(true)}>
+                <PermissionGate module="sites" action="edit"><Button className="bg-[#0F172A] hover:bg-slate-800" onClick={() => setShowAssignModal(true)}>
                   <Plus className="w-4 h-4 mr-2" />Assign Guard
-                </Button>
+                </Button></PermissionGate>
               )}
             </div>
             {guardsQuery.isLoading ? (
@@ -532,12 +535,12 @@ const SiteDetail = () => {
                         {!isInactive && (
                           <td className="px-4 py-3">
                             <div className="flex items-center justify-end gap-2">
-                              <Button variant="outline" size="sm" onClick={() => { setTransferTarget(alloc); setTransferForm({ to_site_id: '', transfer_date: new Date().toISOString().split('T')[0], reason: '' }); }}>
+                              <PermissionGate module="sites" action="edit"><Button variant="outline" size="sm" onClick={() => { setTransferTarget(alloc); setTransferForm({ to_site_id: '', transfer_date: new Date().toISOString().split('T')[0], reason: '' }); }}>
                                 <ArrowRightLeft className="w-3 h-3 mr-1" />Transfer
-                              </Button>
-                              <Button variant="outline" size="sm" className="text-red-600 hover:text-red-700 hover:bg-red-50 border-red-200" onClick={() => setRemoveTarget(alloc)}>
+                              </Button></PermissionGate>
+                              <PermissionGate module="sites" action="edit"><Button variant="outline" size="sm" className="text-red-600 hover:text-red-700 hover:bg-red-50 border-red-200" onClick={() => setRemoveTarget(alloc)}>
                                 <UserMinus className="w-3 h-3 mr-1" />Remove
-                              </Button>
+                              </Button></PermissionGate>
                             </div>
                           </td>
                         )}
@@ -549,7 +552,7 @@ const SiteDetail = () => {
             )}
           </TabsContent>
           <TabsContent value="daily-logs" className="mt-6">
-            <div className="flex justify-between items-center mb-4"><h3 className="font-semibold">Daily Logs</h3><Link to={`/daily-logs/new?site_id=${id}`}><Button size="sm">Submit Log</Button></Link></div>
+            <div className="flex justify-between items-center mb-4"><h3 className="font-semibold">Daily Logs</h3><Link to={`/events?site_id=${id}`}><Button size="sm" variant="outline">Create Event</Button></Link><Link to={`/daily-logs/new?site_id=${id}`}><Button size="sm">Submit Log</Button></Link></div>
             {dailyLogsQuery.isLoading ? <Loader2 className="animate-spin mx-auto my-10" /> : !dailyLogsQuery.data?.length ? <Card><CardContent className="py-10 text-center text-slate-500">No daily logs for this site.</CardContent></Card> : <div className="space-y-2">{dailyLogsQuery.data.map(log => {
               const incomplete = log.log_status !== 'complete';
               return <Card key={log.id} className={incomplete ? 'border-amber-300 bg-amber-50' : ''}><CardContent className="py-3 flex items-center justify-between"><Link to={`/daily-logs/${log.id}`} className="font-medium hover:underline">{formatDate(log.log_date)}</Link><span className={incomplete?'text-amber-700 text-sm':'text-emerald-700 text-sm'}>Morning {log.morning_submitted?'✓':'✗'} · Evening {log.evening_submitted?'✓':'✗'}</span>{incomplete?<Link to={`/daily-logs/new?site_id=${id}&date=${log.log_date}&shift=${log.morning_submitted?'evening':'morning'}`}><Button size="sm" variant="outline">Complete Log</Button></Link>:<Badge className="bg-emerald-100 text-emerald-700">Complete</Badge>}</CardContent></Card>;
@@ -604,15 +607,15 @@ const SiteDetail = () => {
                 </p>
               </div>
               <div className="flex gap-2 pt-1">
-                <Button
+                <PermissionGate module="sites" action="edit"><Button
                   className="bg-amber-600 hover:bg-amber-700 text-white"
                   disabled={requestReason.length < 20 || requestDeactivationMutation.isPending}
                   onClick={() => requestDeactivationMutation.mutate()}
                 >
                   {requestDeactivationMutation.isPending ? <Loader2 className="w-4 h-4 animate-spin mr-2" /> : <PowerOff className="w-4 h-4 mr-2" />}
                   Send Request
-                </Button>
-                <Button variant="outline" onClick={() => { setShowRequestModal(false); setRequestReason(''); }}>Cancel</Button>
+                </Button></PermissionGate>
+                <PermissionGate module="sites" action="edit"><Button variant="outline" onClick={() => { setShowRequestModal(false); setRequestReason(''); }}>Cancel</Button></PermissionGate>
               </div>
             </CardContent>
           </Card>
@@ -652,15 +655,15 @@ const SiteDetail = () => {
                 </div>
               )}
               <div className="flex gap-2 pt-1">
-                <Button
+                <PermissionGate module="sites" action="edit"><Button
                   className="bg-red-600 hover:bg-red-700 text-white"
                   disabled={approveDeactivationMutation.isPending}
                   onClick={() => approveDeactivationMutation.mutate()}
                 >
                   {approveDeactivationMutation.isPending ? <Loader2 className="w-4 h-4 animate-spin mr-2" /> : <PowerOff className="w-4 h-4 mr-2" />}
                   Approve Deactivation
-                </Button>
-                <Button variant="outline" onClick={() => setShowApproveModal(false)}>Cancel</Button>
+                </Button></PermissionGate>
+                <PermissionGate module="sites" action="edit"><Button variant="outline" onClick={() => setShowApproveModal(false)}>Cancel</Button></PermissionGate>
               </div>
             </CardContent>
           </Card>
@@ -693,7 +696,7 @@ const SiteDetail = () => {
                 />
               </div>
               <div className="flex gap-2 pt-1">
-                <Button
+                <PermissionGate module="sites" action="edit"><Button
                   variant="outline"
                   className="border-slate-300"
                   disabled={!rejectReason.trim() || rejectDeactivationMutation.isPending}
@@ -701,8 +704,8 @@ const SiteDetail = () => {
                 >
                   {rejectDeactivationMutation.isPending ? <Loader2 className="w-4 h-4 animate-spin mr-2" /> : null}
                   Reject Request
-                </Button>
-                <Button variant="outline" onClick={() => { setShowRejectModal(false); setRejectReason(''); }}>Cancel</Button>
+                </Button></PermissionGate>
+                <PermissionGate module="sites" action="edit"><Button variant="outline" onClick={() => { setShowRejectModal(false); setRejectReason(''); }}>Cancel</Button></PermissionGate>
               </div>
             </CardContent>
           </Card>
@@ -759,15 +762,15 @@ const SiteDetail = () => {
                 </div>
               </div>
               <div className="flex gap-2 pt-1">
-                <Button className="bg-[#0F172A] hover:bg-slate-800" disabled={assignMutation.isPending}
+                <PermissionGate module="sites" action="edit"><Button className="bg-[#0F172A] hover:bg-slate-800" disabled={assignMutation.isPending}
                   onClick={() => {
                     if (!assignForm.employee_id) { toast.error('Select a guard'); return; }
                     if (!assignForm.start_date) { toast.error('Start date is required'); return; }
                     assignMutation.mutate({ employee_id: assignForm.employee_id, start_date: assignForm.start_date, notes: assignForm.notes || null });
                   }}>
                   {assignMutation.isPending ? <Loader2 className="w-4 h-4 animate-spin mr-2" /> : <Plus className="w-4 h-4 mr-2" />}Assign
-                </Button>
-                <Button variant="outline" onClick={() => { setShowAssignModal(false); setGuardSearch(''); }}>Cancel</Button>
+                </Button></PermissionGate>
+                <PermissionGate module="sites" action="edit"><Button variant="outline" onClick={() => { setShowAssignModal(false); setGuardSearch(''); }}>Cancel</Button></PermissionGate>
               </div>
             </CardContent>
           </Card>
@@ -819,7 +822,7 @@ const SiteDetail = () => {
                 <Input value={transferForm.reason} onChange={e => setTransferForm(f => ({ ...f, reason: e.target.value }))} placeholder="Reason for transfer" />
               </div>
               <div className="flex gap-2 pt-1">
-                <Button className="bg-[#0F172A] hover:bg-slate-800" disabled={transferMutation.isPending}
+                <PermissionGate module="sites" action="edit"><Button className="bg-[#0F172A] hover:bg-slate-800" disabled={transferMutation.isPending}
                   onClick={() => {
                     if (!transferForm.to_site_id) { toast.error('Select a destination site'); return; }
                     if (!transferForm.transfer_date) { toast.error('Transfer date is required'); return; }
@@ -827,8 +830,8 @@ const SiteDetail = () => {
                     transferMutation.mutate({ empId: transferTarget.employee_id, payload: transferForm });
                   }}>
                   {transferMutation.isPending ? <Loader2 className="w-4 h-4 animate-spin mr-2" /> : <ArrowRightLeft className="w-4 h-4 mr-2" />}Transfer
-                </Button>
-                <Button variant="outline" onClick={() => setTransferTarget(null)}>Cancel</Button>
+                </Button></PermissionGate>
+                <PermissionGate module="sites" action="edit"><Button variant="outline" onClick={() => setTransferTarget(null)}>Cancel</Button></PermissionGate>
               </div>
             </CardContent>
           </Card>
@@ -843,10 +846,10 @@ const SiteDetail = () => {
             <CardContent className="space-y-4">
               <p className="text-sm text-slate-600">Remove <span className="font-medium">{removeTarget.employee_name}</span> from <span className="font-medium">{site?.site_name}</span>? They will be set back to available.</p>
               <div className="flex gap-2">
-                <Button variant="outline" className="text-red-600 hover:text-red-700 hover:bg-red-50 border-red-200" disabled={removeMutation.isPending} onClick={() => removeMutation.mutate(removeTarget.employee_id)}>
+                <PermissionGate module="sites" action="edit"><Button variant="outline" className="text-red-600 hover:text-red-700 hover:bg-red-50 border-red-200" disabled={removeMutation.isPending} onClick={() => removeMutation.mutate(removeTarget.employee_id)}>
                   {removeMutation.isPending ? <Loader2 className="w-4 h-4 animate-spin mr-2" /> : <UserMinus className="w-4 h-4 mr-2" />}Remove
-                </Button>
-                <Button variant="outline" onClick={() => setRemoveTarget(null)}>Cancel</Button>
+                </Button></PermissionGate>
+                <PermissionGate module="sites" action="edit"><Button variant="outline" onClick={() => setRemoveTarget(null)}>Cancel</Button></PermissionGate>
               </div>
             </CardContent>
           </Card>

@@ -50,6 +50,7 @@ async def run_contract_expiry_check():
     from models.employee import Employee, EmployeeContract
     from models.enums import ContractStatus, EmploymentStatus
     from datetime import date
+    from services.employee_status import log_status_change
 
     async with AsyncSessionLocal() as db:
         try:
@@ -70,7 +71,14 @@ async def run_contract_expiry_check():
                 )
                 employee = emp_result.scalar_one_or_none()
                 if employee:
+                    previous_status = employee.employment_status
                     employee.employment_status = EmploymentStatus.INACTIVE
+                    if previous_status != EmploymentStatus.INACTIVE:
+                        await log_status_change(
+                            employee.id, employee.org_id, previous_status, EmploymentStatus.INACTIVE, None,
+                            reason="Contract expired automatically",
+                            period_number=employee.total_employment_periods, db=db,
+                        )
                 expired_count += 1
             await db.commit()
             if expired_count:
@@ -122,7 +130,16 @@ uploads_dir.mkdir(exist_ok=True)
 app.mount("/uploads", StaticFiles(directory=str(uploads_dir)), name="uploads")
 
 # Create a router with the /api prefix
-api_router = APIRouter(prefix="/api")
+from middleware.permissions import enforce_site_manager_permissions
+from routers import events
+api_router = APIRouter(prefix="/api", dependencies=[Depends(enforce_site_manager_permissions)])
+api_router.include_router(events.router)
+api_router.include_router(users.site_assignments_router)
+# Resource-oriented aliases; original /allocations routes remain supported.
+api_router.add_api_route("/sites/{site_id}/allocate", allocations.allocate_guard,
+                         methods=["POST"], response_model=allocations.AllocationResponse)
+api_router.add_api_route("/employees/{employee_id}/transfer", allocations.transfer_guard,
+                         methods=["POST"], response_model=allocations.TransferResponse)
 api_router.redirect_slashes = False
 
 

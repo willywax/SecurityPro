@@ -5,6 +5,7 @@ import DashboardLayout from './components/layout/DashboardLayout';
 import Login from './pages/Login';
 import ForgotPassword from './pages/ForgotPassword';
 import Dashboard from './pages/Dashboard';
+import EventsPage from './pages/EventsPage';
 import EmployeeList from './pages/EmployeeList';
 import EmployeeCreate from './pages/EmployeeCreate';
 import EmployeeDetail from './pages/EmployeeDetail';
@@ -96,6 +97,7 @@ function App() {
             <Route path="/regions/:id" element={<RegionDetail />} />
             <Route path="/users" element={<UsersPage />} />
             <Route path="/allocations" element={<AllocationsPage />} />
+            <Route path="/events" element={<EventsPage />} />
             <Route path="/daily-logs" element={<DailyLogsPage />} />
             <Route path="/daily-logs/new" element={<SubmitDailyLogPage />} />
             <Route path="/daily-logs/:id" element={<DailyLogDetailPage />} />

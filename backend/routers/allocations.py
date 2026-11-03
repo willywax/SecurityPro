@@ -465,6 +465,11 @@ async def get_site_guards(
         select(EmployeeSiteAllocation).where(
             EmployeeSiteAllocation.site_id == site_id,
             EmployeeSiteAllocation.status == "active",
+            EmployeeSiteAllocation.org_id == org_id,
+            EmployeeSiteAllocation.employee_id.in_(select(Employee.id).where(
+                Employee.org_id == org_id, Employee.current_site_id == site_id,
+                Employee.employment_status.in_(ACTIVE_EMPLOYMENT_STATUSES),
+            )) if token_data.get("role") == "site_manager" else True,
         ).order_by(EmployeeSiteAllocation.start_date)
     )
     allocs = result.scalars().all()

@@ -1,3 +1,4 @@
+import { isSiteManager as siteManagerRole } from '@/hooks/usePermission';
 import { COMPANY_NAME, COMPANY_MOTTO } from '@/constants/branding';
 import { useState } from 'react';
 import { NavLink, useLocation } from 'react-router-dom';
@@ -70,6 +71,7 @@ const Sidebar = ({ onClose }) => {
   const [assetsOpen, setAssetsOpen] = useState(isAssetsActive);
   const canManageUsers = USER_MANAGEMENT_ROLES.has(user?.role);
   const isZoneManager = user?.role === 'zone_manager';
+  const isSiteManager = siteManagerRole(user?.role);
   // Active (active + rehired) headcount only; former employees are never included.
   const { data: employeeCounts } = useQuery({
     queryKey: ['employees', 'counts'],
@@ -91,10 +93,15 @@ const Sidebar = ({ onClose }) => {
         : 'text-slate-400 hover:bg-slate-700/50 hover:text-white'
     );
 
-  const visibleTopNav = topNavigation.filter(item =>
+  const visibleTopNav = isSiteManager ? [
+    { name: 'My Sites', href: '/sites', icon: MapPin },
+    { name: 'My Site Staff', href: '/employees', icon: Users },
+    { name: 'Daily Logs', href: '/daily-logs', icon: ClipboardList },
+    { name: 'Events', href: '/events', icon: ClipboardList },
+  ] : [...topNavigation, { name: 'Events', href: '/events', icon: ClipboardList, allAccess: true, zoneManager: true }].filter(item =>
     isZoneManager ? item.zoneManager : item.allAccess
   );
-  const visibleBottomNav = bottomNavigation.filter(item =>
+  const visibleBottomNav = isSiteManager ? [] : bottomNavigation.filter(item =>
     isZoneManager ? item.zoneManager : item.allAccess
   );
   const visibleAssetsSubNav = isZoneManager ? zoneManagerAssetsSubNav : assetsSubNav;
@@ -135,7 +142,7 @@ const Sidebar = ({ onClose }) => {
           </NavLink>
         ))}
 
-        <div>
+        {!isSiteManager && <div>
           <button
             onClick={() => setAssetsOpen(o => !o)}
             className={cn(
@@ -173,7 +180,7 @@ const Sidebar = ({ onClose }) => {
               ))}
             </div>
           )}
-        </div>
+        </div>}
 
         {visibleBottomNav.map((item) => (
           <NavLink
@@ -203,7 +210,7 @@ const Sidebar = ({ onClose }) => {
 
       {/* Bottom Section */}
       <div className="border-t border-slate-700/50 p-3">
-        {!isZoneManager && (
+        {!isZoneManager && !isSiteManager && (
           <NavLink
             to="/settings"
             onClick={onClose}

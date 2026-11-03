@@ -1,3 +1,4 @@
+from middleware.site_scope import get_site_ids_for_user
 # Client Router - CRUD operations for Client management module - Migrated to SQLAlchemy
 
 from fastapi import APIRouter, HTTPException, status, Depends, Query
@@ -173,6 +174,9 @@ async def get_clients(
 
     # Base query
     query = select(Client).where(Client.org_id == org_id)
+    site_ids = await get_site_ids_for_user(user_id, role, org_id, db)
+    if site_ids is not None:
+        query = query.where(Client.id.in_(select(Site.client_id).where(Site.org_id == org_id, Site.id.in_(site_ids))))
 
     # Zone-based data scoping — clients with at least one site in the user's zones
     allowed_zone_ids = await get_zone_ids_for_user(user_id, role, org_id, db)
@@ -235,9 +239,11 @@ async def get_client_sites(
     if not client_result.scalar_one_or_none():
         raise HTTPException(status_code=404, detail="Client not found")
 
+    site_ids = await get_site_ids_for_user(UUID(token_data["sub"]), token_data.get("role"), org_id, db)
     result = await db.execute(
         select(Site)
         .where(Site.client_id == client_id, Site.org_id == org_id)
+        .where(Site.id.in_(site_ids) if site_ids is not None else True)
         .order_by(Site.site_name)
     )
     sites = result.scalars().all()

@@ -301,6 +301,10 @@ const employeeService = {
     const response = await api.get(`/employees/${employeeId}/employment-periods`);
     return unwrapSingleResponse(response) || [];
   },
+  getStatusHistory: async (employeeId) => {
+    const response = await api.get(`/employees/${employeeId}/status-history`);
+    return unwrapSingleResponse(response) || [];
+  },
   getCompletion: async (employeeId) => {
     const response = await api.get(`/employees/${employeeId}/completion`);
     return unwrapSingleResponse(response);

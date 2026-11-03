@@ -19,14 +19,14 @@ docker compose -f docker-compose.test.yml up -d --wait     # test DB on :5433 (t
 export DATABASE_URL="postgresql+asyncpg://test:test@localhost:5433/securitypro_test"   # every shell, always
 cd backend
 venv/Scripts/alembic.exe upgrade head                      # full chain builds from scratch on the test DB
-venv/Scripts/alembic.exe heads                             # must print exactly one head (currently 289a5091ff2e)
-venv/Scripts/python.exe -m pytest tests/test_daily_logs_two_shift.py tests/test_daily_logs_list.py tests/test_issuance_filters.py -q
+venv/Scripts/alembic.exe heads                             # must print exactly one head (currently b8d2f0a4c6e1)
+venv/Scripts/python.exe -m pytest tests/test_daily_logs_two_shift.py tests/test_daily_logs_list.py tests/test_issuance_filters.py tests/test_employee_status_history.py tests/test_site_manager_scope.py -q
 venv/Scripts/python.exe -m uvicorn server:app --port 8000 --reload   # startup seeds the test DB (admin@securityops.com)
 cd ../frontend && npm run dev                              # Vite :5173, VITE_API_URL defaults to http://localhost:8000
 cd frontend && npm run build                               # the only frontend check (no lint, no tests)
 docker compose -f docker-compose.test.yml down             # wipe the test DB
 ```
-- Only the 3 test files above are offline. Other `backend/tests/*.py` are live-server tests (`REACT_APP_BACKEND_URL`)
+- Only the 5 test files above run without a live server (`test_employee_status_history.py` needs the Docker DB and skips otherwise). Other `backend/tests/*.py` are live-server tests (`REACT_APP_BACKEND_URL`)
   that assume pre-existing data: on an empty seeded DB 68 pass / 11 fail / 34 error (KI-43). `test_assets.py` is dead.
 - Never use root `docker-compose.yml` (it loads `backend/.env` = production).
 - Not verified: Docker image builds, any deploy script, `gcloud` rollback, GitHub Actions.
@@ -72,3 +72,5 @@ docker compose -f docker-compose.test.yml down             # wipe the test DB
 - `docs/DEPLOYMENT.md` — environments, release, rollback; `docs/KNOWN_ISSUES.md`; `docs/ROADMAP.md`; `docs/decisions/`
 - Path-scoped rules: `.claude/rules/`. Workflows: `/plan-feature /fix-bug /db-change /ship-check /release /update-docs /next-improvement`.
 - Docs say "Unverified" where inferred. Where code and docs disagree, the code wins: fix the doc.
+
+Site-manager HTTP regression: `tests/test_site_manager_scope.py` requires the disposable Docker DB and httpx; fixtures and endpoint writes are rolled back. Latest Alembic head: `b8d2f0a4c6e1`. Site managers use `site_scope.py` plus an API permission dependency; full-access and zone-manager behavior remains inline.

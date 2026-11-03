@@ -1,5 +1,5 @@
 ---
-last_updated: 2026-09-29
+last_updated: 2026-11-03
 generated_by: codebase analysis
 status: auto-generated — keep in sync when making changes
 ---
@@ -118,7 +118,7 @@ Query key conventions (not centralized — keys are inline arrays):
 - Details: `['employee', id]`, `['client', id]`, `['site', id]`, `['zone', id]`, `['region', id]`,
   `['inventory', id]`, `['daily-log', id]`.
 - Detail sub-resources: `['employee', id, 'bank-accounts' | 'referees' | 'next-of-kin' | 'contracts' |
-  'employment-history' | 'documents' | 'employment-periods' | 'allocation-history' | 'transfer-history' |
+  'employment-history' | 'documents' | 'employment-periods' | 'status-history' | 'allocation-history' | 'transfer-history' |
   'completion' | 'assets' | 'assets-overview' | 'issued-assets']`, `['site', id, 'guards' | 'daily-logs']`.
 - Invalidation is by prefix, e.g. `invalidateQueries({ queryKey: ['employees'] })`.
 
@@ -268,7 +268,7 @@ There is no `usePermission` hook; role checks are inline (`user?.role === 'zone_
 | `ZoneManagerDashboard` | (inside `/dashboard`) | Zone summary cards, today's two-shift log status per site with "Submit/Complete" links, allocation gaps, "No Zones Assigned" state | `GET /dashboard/zone-manager` | RQ (staleTime 60 s) |
 | `EmployeeList` | `/employees` | Table with photo, IDs, status, availability, zone/region, kit score, completion %; filters status/availability/zone/region/kit/completion; sort by completion; 30-day contract-expiry banner (dismissable per session) linking to report | `GET /employees`, `GET /zones`, `GET /regions?zone_id`, `GET /reports/contract-expiry` | RQ + URL filters |
 | `EmployeeCreate` | `/employees/new` | Sections: Basic, Contact, Employment; region select | `GET /regions?status_filter=active`, `POST /employees` | local |
-| `EmployeeDetail` | `/employees/:id` | Header (photo upload/refresh/delete, status, offboard/rehire buttons), completion widget, tabs: profile, history (employment periods + previous employers), bank, referees, nextofkin, contracts (create/renew/extend/edit/terminate), assets (kit status + issue form + bulk return/abscond), documents (GCS upload/list/delete), allocation (site history + transfers). 3-step offboard wizard | ~14 queries on mount: employee, regions, bank, referees, NOK, issued-assets, assets, assets-overview, contracts, employment-history, documents, employment-periods, allocation history, transfers, completion; mutations to employees/*, contracts/*, storage endpoints | RQ + large local state |
+| `EmployeeDetail` | `/employees/:id` | Header (photo upload/refresh/delete, status, offboard/rehire buttons), completion widget, tabs: profile, history (employment timeline: periods with status-change events, via `components/employees/EmploymentTimeline.jsx`, + previous employers), header shows "Employment Period N of N", bank, referees, nextofkin, contracts (create/renew/extend/edit/terminate), assets (kit status + issue form + bulk return/abscond), documents (GCS upload/list/delete), allocation (site history + transfers). 3-step offboard wizard | ~14 queries on mount: employee, regions, bank, referees, NOK, issued-assets, assets, assets-overview, contracts, employment-history, documents, employment-periods, status-history, allocation history, transfers, completion; mutations to employees/*, contracts/*, storage endpoints | RQ + large local state |
 | `ClientList` | `/clients` | Paginated table (10/page), search, status filter | `GET /clients` | RQ + URL filters |
 | `ClientDetail` | `/clients/new`, `/clients/:id` | View/edit client; sites table with summary counts and "Add Site" (`/sites/new?client_id=`) | `GET /clients/:id`, `GET /clients/:id/sites`, `POST/PUT/DELETE /clients` | RQ + local form |
 | `SiteList` | `/sites` | Paginated table; filters search/client/status/zone→region | `GET /sites`, `GET /clients`, `GET /zones`, `GET /regions` | RQ + URL filters |
@@ -310,7 +310,7 @@ There is no `usePermission` hook; role checks are inline (`user?.role === 'zone_
 | `clientService.js` | CRUD `/clients` (factory), `GET /clients/:id/sites` |
 | `dailyLogService.js` | `POST /daily-logs`, `GET /daily-logs`, `GET /daily-logs/:id`, `GET /daily-logs/check`, `GET /daily-logs/sites/:siteId` |
 | `dashboardService.js` | `GET /dashboard`, `GET /dashboard/zone-manager` |
-| `employeeService.js` | CRUD `/employees` (factory, with `normalizeEmployee` adding `full_name`, `address`, `date_joined`, `date_left`, `id_number`, and `mapEmployeePayload` for create/update); `POST /employees/:id/upload-photo` (legacy, unused); bank-accounts, referees, next-of-kin GET/POST/DELETE; `GET /employees/:id/issued-assets`, `/assets`, `/assets/overview`; `POST /employees/:id/assets/issue`, `/assets/bulk-return`; `GET /employees/:id/contracts`, `/active-contract`; `POST /contracts`, `PATCH /contracts/:id`, `POST /contracts/:id/terminate`, `/renew`, `/extend`, `POST /contracts/run-expiry-check`; legacy `saveContract` (POST/PUT `/employees/:id/contracts`) and `deleteContract` (unused); employment-history GET/POST/DELETE; `GET /employees/:id/documents`; legacy `uploadDocument` → `POST /employees/:id/upload-document` (broken endpoint, unused); `DELETE /employees/:id/documents/:docId`; `POST /employees/:id/offboard`, `/rehire`; `GET /employees/:id/employment-periods`, `/completion` |
+| `employeeService.js` | CRUD `/employees` (factory, with `normalizeEmployee` adding `full_name`, `address`, `date_joined`, `date_left`, `id_number`, and `mapEmployeePayload` for create/update); `POST /employees/:id/upload-photo` (legacy, unused); bank-accounts, referees, next-of-kin GET/POST/DELETE; `GET /employees/:id/issued-assets`, `/assets`, `/assets/overview`; `POST /employees/:id/assets/issue`, `/assets/bulk-return`; `GET /employees/:id/contracts`, `/active-contract`; `POST /contracts`, `PATCH /contracts/:id`, `POST /contracts/:id/terminate`, `/renew`, `/extend`, `POST /contracts/run-expiry-check`; legacy `saveContract` (POST/PUT `/employees/:id/contracts`) and `deleteContract` (unused); employment-history GET/POST/DELETE; `GET /employees/:id/documents`; legacy `uploadDocument` → `POST /employees/:id/upload-document` (broken endpoint, unused); `DELETE /employees/:id/documents/:docId`; `POST /employees/:id/offboard`, `/rehire`; `GET /employees/:id/employment-periods`, `/status-history`, `/completion` |
 | `guardKitService.js` | `GET/POST /guard-kit`, `PATCH/DELETE /guard-kit/:id` |
 | `inventoryService.js` | `GET/POST /inventory`, `GET/PATCH/DELETE /inventory/:id`, `POST /inventory/:id/receive`, `/write-off`, `/adjust`, `GET /inventory/:id/transactions`, `/issuances` |
 | `invoiceService.js` | CRUD `/invoices` (factory), `PUT /invoices/:id/status` |
@@ -340,3 +340,13 @@ There is no `usePermission` hook; role checks are inline (`user?.role === 'zone_
 | `lib/utils.js` | `cn(...classes)` = `twMerge(clsx(...))` |
 | `constants/userRoles.js` | `USER_ROLE_OPTIONS` (admin, director, hr, zone_manager), `USER_ROLE_LABELS` (incl. legacy), `USER_MANAGEMENT_ROLES = Set(['admin','director'])` |
 | `constants/contactOptions.js` | `RELATIONSHIP_OPTIONS` (14), `ID_TYPE_OPTIONS` (5) — must match backend enums |
+
+## Site-manager additions (2026-11-03)
+
+- `hooks/usePermission.js` exposes `isSiteManager(role)`, `isZoneManager(role)`, `hasPermission` and `usePermission`. `components/PermissionGate.jsx` hides restricted actions, supplementing existing inline role checks.
+- `ProtectedRoute` restricts site managers to sites/employees read routes, daily logs and events, redirecting other routes to `/sites`. Sidebar shows only My Sites, My Site Staff, Daily Logs and Events.
+- Employee/site list create actions and detail mutations are hidden. Site guards are read-only; Submit Log and Create Event remain available. Employee asset holdings remain visible without the issuance form.
+- UsersPage includes Site Manager in role choices and an Assign Sites multi-select; `userService` uses GET/PATCH `/settings/users/:id/sites`. Loading/error states prevent overwriting assignments before they are loaded. `siteService.getOptions` exhausts pagination.
+- New `EventsPage` at `/events` uses `eventService` for scoped paginated lists and creation. Site detail links to `/events?site_id=...`.
+- AuthContext clears React Query on login/logout so cached organization-wide data cannot leak to a subsequent scoped user.
+

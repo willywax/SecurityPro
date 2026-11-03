@@ -256,9 +256,7 @@ File: `backend/routers/daily_logs.py`
 - The UI disables re-saving a shift that is already submitted; the API does not prevent it.
 
 ### Events
-**No Events module exists.** There are no event models, routers, or pages. The zone-manager dashboard
-returns `open_events: 0`, `recent_events: []`, `pending_asset_requests: 0`, `pending_requests: []` as
-hard-coded placeholders.
+Events now support paginated list, detail and create (`routers/events.py`, `EventsPage.js`). Each event belongs to an organization and site and records title, description, event date, creator and status `open`. Admin/director/HR can create and view organization events; zone managers are zone-scoped and site managers are site-scoped. The zone-manager dashboard counters remain placeholders; event editing/closure is not implemented.
 
 ### Notifications
 Files: `backend/routers/notifications.py`, `backend/routers/sites.py`
@@ -380,3 +378,17 @@ Always created `completed`; `pending | failed | refunded` unused.
 
 ### Site deactivation notification
 Created unread with `requires_action`; `is_read` flips on click / mark-all; `requires_action` never cleared.
+
+### Site managers (2026-11-03)
+
+- `site_manager` is a system role. Access comes only from active `user_site_assignments`, never employee job title or zone assignment. No assigned sites means no data.
+- `middleware/site_scope.py` follows the zone helper convention: `None` means no site restriction; an empty list denies all sites. Site managers bypass the zone filter and receive the site filter instead. Admin/director/HR and zone-manager behavior is retained.
+- Employees, counts and selectors require `current_site_id` in assigned sites AND status `active`/`rehired`, even when a caller requests other statuses. Former employees, `include_inactive`, and out-of-scope employee details/subresources are denied. Historical log attendance also omits former or moved staff.
+- Sites are restricted by ID; clients by existence of an assigned site. Client site lists include only assigned sites. Detail requests cannot bypass scope.
+- Daily-log lists/details/check/submission and events are site-scoped. Submitting for an unassigned site returns 403; submitted attendance must reference current staff of that same site.
+- Employees, sites, clients and employee assets are read-only. All employee/contract/allocation and site-deactivation writes return 403. The guards tab is available as a read-only exception to allocation access; only current assigned staff appear.
+- Payroll, invoices, payments, reports, settings/user management, zones/regions, general inventory and allocation management are denied by the API dependency in `middleware/permissions.py`. Existing roles retain their previous inline checks.
+- Admin/director alone assign sites. Replacement validates every site and target user against the tenant, locks the target user to serialize concurrent replacements, deactivates old rows, and inserts deduplicated active rows in one transaction. Empty `site_ids` revokes all site access. Target must be a site manager.
+- Sidebar contains My Sites, My Site Staff, Daily Logs and Events. Direct disallowed frontend routes redirect to My Sites. `PermissionGate` hides mutations; cached data is cleared on login/logout to prevent sharing a previous user's results.
+- Site assignments are checked on each API request. Existing JWT role-change expiry behavior remains as documented under authentication.
+

@@ -351,13 +351,18 @@ POST /api/employees/{employee_id}/offboard
   Auth: any
   Body: `{departure_reason: resigned|terminated|contract_expired|absconded|other, last_working_date, departure_notes?, end_active_contract=true, asset_returns: [ReturnItem], asset_absconded: [{issuance_id, quantity_absconded, notes?}]}`
   Returns: EmployeeResponse + `{assets_returned, assets_absconded, assets_outstanding}`
-  Business rules: only `active`/`rehired` employees (else 400). Outstanding issuances = `return_status in (pending, partially_returned)`. Processes listed returns; if reason is `absconded`, **all** remaining outstanding issuances are absconded (written off), otherwise only listed ones. Closes the current employment period (if `current_period_id` set). Status mapping: resigned→resigned, terminated→terminated, contract_expired→inactive, absconded→absconded, other→inactive; sets `termination_date`. If `end_active_contract`, active contract → `terminated`. Ends the active site allocation, sets availability `available`, clears `current_site_id`. Offboarding is allowed with assets still outstanding.
+  Business rules: logs a status-history row (active/rehired → departure status). Only `active`/`rehired` employees (else 400). Outstanding issuances = `return_status in (pending, partially_returned)`. Processes listed returns; if reason is `absconded`, **all** remaining outstanding issuances are absconded (written off), otherwise only listed ones. Closes the current employment period (if `current_period_id` set). Status mapping: resigned→resigned, terminated→terminated, contract_expired→inactive, absconded→absconded, other→inactive; sets `termination_date`. If `end_active_contract`, active contract → `terminated`. Ends the active site allocation, sets availability `available`, clears `current_site_id`. Offboarding is allowed with assets still outstanding.
 
 POST /api/employees/{employee_id}/rehire
   Auth: any
   Body: `{rehire_date, notes?}`
   Returns: EmployeeResponse
-  Business rules: only resigned/terminated/absconded/inactive employees; creates employment period `total_employment_periods + 1`; sets status `rehired`, `hire_date = rehire_date`, clears termination_date, points `current_period_id` to the new period. Does not create a contract.
+  Business rules: logs a status-history row (previous → rehired). Only resigned/terminated/absconded/inactive employees; creates employment period `total_employment_periods + 1`; sets status `rehired`, `hire_date = rehire_date`, clears termination_date, points `current_period_id` to the new period. Does not create a contract.
+
+GET /api/employees/{employee_id}/status-history
+  Auth: any (org-scoped; not zone-scoped, like other employee detail endpoints, KI-21)
+  Returns: `[{id, previous_status, new_status, changed_by, changed_by_name, changed_at, reason, notes, employment_period_number}]`
+  ordered `changed_at DESC`. `changed_by_name` is null for system changes (contract auto-expiry). Statuses are lowercase.
 
 GET /api/employees/{employee_id}/employment-periods
   Auth: any
@@ -839,3 +844,35 @@ GET /api/files/signed-url
 `backend/routers/assets.py` (`/assets`, 8 endpoints: CRUD + issue/return for the legacy `assets`
 table) is **not included** in `server.py`, and its tables were dropped. `frontend/src/services/assetService.js`,
 `pages/AssetList.js` and `pages/AssetDetail.js` still reference it but are unreachable.
+
+## Site manager access and assignments (2026-11-03)
+
+The `site_manager` role has a deny-by-default API dependency (`middleware/permissions.py`), in addition to explicit scoped list queries. Allowed reads: assigned sites, their clients, current active/rehired staff and employee subresources, scoped daily logs and events, site guard rosters, own notifications and organization branding. Allowed writes: daily-log submission, event creation and own notification read state. All employee/site/client/contract/allocation writes and financial/settings/report modules return 403. Other roles retain the matrix above. Frontend routes are now guarded for site managers.
+
+GET /api/settings/users/{user_id}/sites
+  Auth: admin/director; target user must be in the caller's organization (404 otherwise).
+  Returns: `[{site_id, site_name, assigned_date}]` for active assignments.
+
+PATCH /api/settings/users/{user_id}/sites
+  Auth: admin/director; target must have role `site_manager` (400 otherwise).
+  Body: `{site_ids: [UUID]}`. Deduplicates IDs; validates all sites are in the caller's organization (404 on any missing/out-of-tenant site) before replacing assignments. Empty array revokes all assignments.
+  Returns: the same array as GET. Replacement is atomic, serialized by a lock on the user row.
+  Compatibility aliases: GET/PATCH `/api/users/{user_id}/sites`.
+
+GET /api/events
+  Query: `site_id?`, `page=1`, `page_size=25` (1–100).
+  Returns: `{events: [{id, site_id, title, description, event_date, status, created_at}], total, page, total_pages}`.
+  Tenant + zone/site scope applies before counting and pagination.
+
+POST /api/events
+  Auth: admin/director/hr/zone_manager/site_manager.
+  Body: `{site_id: UUID, title: string (1–200), description: string (1–10000), event_date: YYYY-MM-DD}`.
+  Returns: event, HTTP 201. Unassigned site: 403; nonexistent tenant site: 404.
+
+GET /api/events/{event_id}
+  Returns: event, or 404 if missing/out of scope.
+
+Allocation writes retain their existing `/api/allocations/sites/{id}/allocate`, `/api/allocations/employees/{id}/transfer` and `/api/allocations/sites/{id}/allocations/{employee_id}` paths; all return 403 for site managers. GET `/api/allocations/sites/{id}/guards` is the read-only guards-tab exception.
+
+
+Resource aliases: POST `/api/sites/{site_id}/allocate`, POST `/api/employees/{employee_id}/transfer`, DELETE `/api/sites/{site_id}/allocations/{allocation_id}`. The delete alias resolves the allocation ID within the tenant/site, then uses the existing deallocation rules. Site managers receive 403 on all three aliases.

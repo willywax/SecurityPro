@@ -1,5 +1,5 @@
 """Employee and related models."""
-from sqlalchemy import Column, String, Text, Date, DateTime, ForeignKey, Enum as SQLEnum, Boolean, Integer, Float
+from sqlalchemy import Column, String, Text, Date, DateTime, ForeignKey, Enum as SQLEnum, Boolean, Integer, Float, func
 from sqlalchemy.orm import relationship
 from sqlalchemy.dialects.postgresql import UUID
 from models.base import BaseModel
@@ -309,3 +309,17 @@ class EmploymentPeriod(BaseModel):
 
     # Relationships
     employee = relationship("Employee", back_populates="employment_periods_list", foreign_keys=[employee_id])
+
+
+class EmployeeStatusHistory(BaseModel):
+    """Append-only audit log of every employment_status transition."""
+    __tablename__ = "employee_status_history"
+
+    employee_id = Column(UUID(as_uuid=True), ForeignKey("employees.id", ondelete="CASCADE"), nullable=False, index=True)
+    previous_status = Column(String, nullable=True)  # lowercase status value; null for the first record
+    new_status = Column(String, nullable=False)      # lowercase status value
+    changed_by = Column(UUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"), nullable=True)  # null = system
+    changed_at = Column(DateTime(timezone=True), server_default=func.now(), nullable=False, index=True)
+    reason = Column(Text, nullable=True)
+    notes = Column(Text, nullable=True)
+    employment_period_number = Column(Integer, nullable=True)

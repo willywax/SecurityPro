@@ -33,7 +33,7 @@ jobs:
           python-version: "3.11"
           cache: pip
           cache-dependency-path: backend/requirements-prod.txt
-      - run: pip install -r requirements-prod.txt pytest
+      - run: pip install -r requirements-prod.txt pytest httpx
       - name: Single Alembic head
         run: test "$(alembic heads | grep -c '(head)')" = "1"
       - name: Migration chain builds from scratch
@@ -46,6 +46,8 @@ jobs:
           tests/test_daily_logs_two_shift.py
           tests/test_daily_logs_list.py
           tests/test_issuance_filters.py
+          tests/test_employee_status_history.py
+          tests/test_site_manager_scope.py
 
   frontend:
     runs-on: ubuntu-latest

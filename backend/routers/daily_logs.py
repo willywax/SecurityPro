@@ -1,3 +1,5 @@
+from middleware.site_scope import get_site_ids_for_user, require_site_access
+from models.enums import ACTIVE_EMPLOYMENT_STATUSES
 """Two-shift daily log API."""
 from datetime import date, datetime, timedelta, timezone
 from typing import List, Optional
@@ -87,6 +89,7 @@ async def zone_for_site(db, site):
     return region.zone_id if region else None
 
 async def authorize_site(db, site_id, org_id, user_id, role):
+    await require_site_access(site_id, user_id, role, org_id, db)
     site = (await db.execute(select(Site).where(Site.id == site_id, Site.org_id == org_id))).scalar_one_or_none()
     if not site: raise HTTPException(404, "Site not found")
     if site.status == "inactive": raise HTTPException(400, "Cannot submit logs for inactive site")
@@ -110,8 +113,14 @@ async def maps_for(db, logs):
     users = (await db.execute(select(User).where(User.id.in_(uids)))).scalars().all() if uids else []
     return {x.id:x for x in sites}, {x.id:x for x in zones}, {x.id:f"{x.first_name} {x.last_name}".strip() for x in users}
 
-async def build_detail(log, db, message=None):
+async def build_detail(log, db, message=None, site_manager=False):
     rows = (await db.execute(select(DailyLogAttendance).where(DailyLogAttendance.log_id == log.id))).scalars().all()
+    if site_manager:
+        current_ids = set((await db.execute(select(Employee.id).where(
+            Employee.org_id == log.org_id, Employee.current_site_id == log.site_id,
+            Employee.employment_status.in_(ACTIVE_EMPLOYMENT_STATUSES),
+        ))).scalars().all())
+        rows = [row for row in rows if row.employee_id in current_ids]
     incidents = (await db.execute(select(DailyLogIncident).where(DailyLogIncident.log_id == log.id))).scalars().all()
     sites, zones, users = await maps_for(db, [log]); ms, es = summary(rows,"morning"), summary(rows,"evening")
     return {"id":log.id,"site_id":log.site_id,"site_name":getattr(sites.get(log.site_id),"site_name",None),"zone_id":log.zone_id,
@@ -129,7 +138,7 @@ async def check_log(site_id:UUID, log_date:date, db:AsyncSession=Depends(get_db)
     org,user,role=UUID(token_data["org_id"]),UUID(token_data["sub"]),token_data.get("role","")
     await authorize_site(db,site_id,org,user,role)
     log=(await db.execute(select(DailyLog).where(DailyLog.org_id==org,DailyLog.site_id==site_id,DailyLog.log_date==log_date))).scalar_one_or_none()
-    return await build_detail(log,db) if log else None
+    return await build_detail(log,db,site_manager=role == "site_manager") if log else None
 
 @router.post("", response_model=DailyLogDetail, status_code=201)
 async def submit_log(body:DailyLogCreate, db:AsyncSession=Depends(get_db), token_data:dict=Depends(get_token_data)):
@@ -148,6 +157,8 @@ async def submit_log(body:DailyLogCreate, db:AsyncSession=Depends(get_db), token
     for item in inputs:
         emp=emap.get(item.employee_id)
         if not emp: raise HTTPException(400,f"Invalid employee {item.employee_id}")
+        if role == "site_manager" and (emp.current_site_id != body.site_id or emp.employment_status not in ACTIVE_EMPLOYMENT_STATUSES):
+            raise HTTPException(403, "Attendance must be for current staff at this site")
         rec=amap.get(item.employee_id)
         if not rec:
             rec=DailyLogAttendance(org_id=org,log_id=log.id,employee_id=emp.id,employee_name=f"{emp.first_name} {emp.last_name}".strip(),guard_no=emp.guard_no,shift_assignment=item.shift_assignment,morning_status="na",evening_status="na",created_by=user); db.add(rec)
@@ -168,7 +179,7 @@ async def submit_log(body:DailyLogCreate, db:AsyncSession=Depends(get_db), token
         dup=(await db.execute(select(DailyLogIncident).where(DailyLogIncident.log_id==log.id,DailyLogIncident.incident_type==i.incident_type,DailyLogIncident.description==i.description))).scalar_one_or_none()
         if not dup: db.add(DailyLogIncident(org_id=org,log_id=log.id,incident_type=i.incident_type,description=i.description,severity=i.severity,reported_by=i.reported_by,created_by=user))
     await db.commit(); await db.refresh(log)
-    return await build_detail(log,db,"Log exists, updating..." if existed else None)
+    return await build_detail(log,db,"Log exists, updating..." if existed else None, site_manager=role == "site_manager")
 
 class DailyLogListSummary(DailyLogSummary):
     region_name: Optional[str] = None
@@ -230,6 +241,9 @@ async def list_impl(db, token_data, zone_id=None, site_id=None, log_date=None,
                     date_from=None, date_to=None, log_status=None, page=1, limit=None):
     org, user = UUID(token_data["org_id"]), UUID(token_data["sub"])
     q = select(DailyLog.__table__).where(DailyLog.org_id == org)
+    site_ids = await get_site_ids_for_user(user, token_data.get("role"), org, db)
+    if site_ids is not None:
+        q = q.where(DailyLog.site_id.in_(site_ids))
     allowed = await get_zone_ids_for_user(user, token_data.get("role", ""), org, db)
     if allowed is not None:
         q = q.where(DailyLog.zone_id.in_(allowed))
@@ -280,6 +294,7 @@ async def all_logs(zone_id: Optional[UUID] = None, site_id: Optional[UUID] = Non
 async def get_log(log_id:UUID,db:AsyncSession=Depends(get_db),token_data:dict=Depends(get_token_data)):
     org,user,role=UUID(token_data["org_id"]),UUID(token_data["sub"]),token_data.get("role",""); log=(await db.execute(select(DailyLog).where(DailyLog.id==log_id,DailyLog.org_id==org))).scalar_one_or_none()
     if not log: raise HTTPException(404,"Log not found")
+    await require_site_access(log.site_id, user, role, org, db)
     allowed=await get_zone_ids_for_user(user,role,org,db)
     if allowed is not None and log.zone_id not in allowed: raise HTTPException(403,"Not authorized to view this log")
-    return await build_detail(log,db)
+    return await build_detail(log,db,site_manager=role == "site_manager")

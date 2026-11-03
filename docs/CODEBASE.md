@@ -1,5 +1,5 @@
 ---
-last_updated: 2026-09-29
+last_updated: 2026-11-03
 generated_by: codebase analysis
 status: auto-generated — keep in sync when making changes
 ---
@@ -86,8 +86,8 @@ migrated to PostgreSQL + SQLAlchemy async. Remnants of the Mongo era still exist
              ▼                                          ▼
  ┌────────────────────────────┐          ┌────────────────────────────────────┐
  │ PostgreSQL (Neon)          │          │ GCS bucket (GCS_BUCKET_NAME)       │
- │ 38 tables, Alembic head    │          │  employees/photos/<emp_id>/<uuid>  │
- │ head 289a5091ff2e          │          │  employees/documents/<emp_id>/...  │
+ │ 39 tables, Alembic head    │          │  employees/photos/<emp_id>/<uuid>  │
+ │ head b8d2f0a4c6e1          │          │  employees/documents/<emp_id>/...  │
  └────────────────────────────┘          │ Signed URLs (60 min) or CDN URL    │
                                          └────────────────────────────────────┘
 ```
@@ -251,3 +251,7 @@ Node runtime for builds: `node:18-slim`; production static server: `nginx:alpine
 
 Scripts: `npm run dev` (vite), `npm run build`, `npm run preview`. There is no test runner and no lint
 script for the frontend.
+
+## Site manager extension (2026-11-03)
+`middleware/site_scope.py` mirrors the zone-scope helper; `middleware/permissions.py` adds an API dependency specifically for site-manager authorization, leaving existing role checks in place. Site-assignment routes are in `routers/users.py`; events use `models/event.py` and `routers/events.py`. The roles table now stores a seeded system site-manager policy; existing roles still use inline checks. Migration head: `b8d2f0a4c6e1`.
+

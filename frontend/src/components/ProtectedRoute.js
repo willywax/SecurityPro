@@ -3,7 +3,7 @@ import { useAuth } from '../context/AuthContext';
 import { Loader2 } from 'lucide-react';
 
 const ProtectedRoute = ({ children }) => {
-  const { isAuthenticated, loading } = useAuth();
+  const { isAuthenticated, loading, user } = useAuth();
   const location = useLocation();
 
   if (loading) {
@@ -21,6 +21,14 @@ const ProtectedRoute = ({ children }) => {
     return <Navigate to="/login" state={{ from: location }} replace />;
   }
 
+  if (user?.role === 'site_manager') {
+    const allowed = /^\/(sites|employees)(\/[^/]+)?$/.test(location.pathname)
+      || /^\/daily-logs(\/[^/]+)?$/.test(location.pathname)
+      || location.pathname === '/events';
+    if (!allowed || ['/sites/new', '/employees/new'].includes(location.pathname)) {
+      return <Navigate to="/sites" replace />;
+    }
+  }
   return children;
 };
 

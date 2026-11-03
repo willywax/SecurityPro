@@ -23,7 +23,7 @@ async def get_zone_ids_for_user(
     Returns None  → caller has full access (no zone filter).
     Returns list  → caller is zone-scoped; filter data to these zone IDs.
     """
-    if role in ALL_ACCESS_ROLES:
+    if role in ALL_ACCESS_ROLES or role == "site_manager":
         return None
 
     from models.user_zone_assignment import UserZoneAssignment
