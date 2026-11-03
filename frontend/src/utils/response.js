@@ -1,6 +1,9 @@
 export const unwrapListResponse = (response, key) => {
-  const payload = response?.data?.data || response?.data || {};
-  const items = payload.data || payload[key] || [];
+  const outer = response?.data || {};
+  // A list's `data` array is not a second response envelope. Keep its sibling
+  // pagination fields (employees exposes both `employees` and `data`).
+  const payload = outer.data && !Array.isArray(outer.data) ? outer.data : outer;
+  const items = Array.isArray(payload) ? payload : payload[key] || payload.data || [];
 
   return {
     data: items,

@@ -1,5 +1,5 @@
 ---
-last_updated: 2026-11-03
+last_updated: 2026-11-04
 generated_by: codebase analysis
 status: auto-generated — keep in sync when making changes
 ---
@@ -361,3 +361,6 @@ There is no `usePermission` hook; role checks are inline (`user?.role === 'zone_
 - New `EventsPage` at `/events` uses `eventService` for scoped paginated lists and creation. Site detail links to `/events?site_id=...`.
 - AuthContext clears React Query on login/logout so cached organization-wide data cannot leak to a subsequent scoped user.
 
+
+### List response compatibility (2026-11-04)
+`unwrapListResponse` preserves pagination when a response exposes a `data` array alongside a resource key (employees). It also supports nested envelopes and bare arrays. Regression check: `node --test src/utils/response.test.mjs`.
