@@ -48,7 +48,7 @@ The codebase has no `TODO`/`FIXME` markers; everything below comes from reading 
 | KI-24 | `JWT_SECRET_KEY` falls back to a hard-coded string; `CORS_ORIGINS` defaults to `*` with `allow_credentials=True`. | `utils/auth.py`, `server.py` |
 | KI-25 | Seed runs on every startup and creates `admin@securityops.com` / `Admin123!` if the demo org slug doesn't exist (e.g. a fresh production DB). | `seed.py`, `server.py` |
 | KI-26 | Role changes and user deactivation don't take effect until the current access token expires; `/auth/refresh` doesn't re-check `is_active`. | `utils/auth.py`, `routers/auth.py` |
-| KI-27 | Database dumps are committed to git (`backend/securitypro_backup*.sql`, `securitypro_backup.sql~`), and `backend/uploads/photos/*.jpg` is tracked. They may contain personal data. | repo |
+| KI-27 | **Resolved 2026-11-03.** The four tracked `backend/securitypro_backup*.sql` files were 0 bytes (no data leaked); they, the tracked logs, one upload photo and pip-redirect files were removed and ignored. Older git history may still hold the photo. | repo |
 | KI-28 | Several helper lookups fetch by primary key without `org_id` (e.g. `enrich_site` client/region/zone, payroll employee lookup, `/photo/view`, issuance lookup in inventory write-off). IDs come from same-org rows today, but the pattern is fragile. | various |
 | KI-29 | No password policy, login rate limiting or lockout; forgot-password is a placeholder. | `routers/auth.py`, `routers/users.py` |
 
@@ -65,6 +65,18 @@ The codebase has no `TODO`/`FIXME` markers; everything below comes from reading 
 | KI-36 | Contract expiry runs only at process startup and on the manual endpoint — no scheduler. |
 | KI-37 | `roles` table (custom permissions) is unused. |
 | KI-38 | No store-creation endpoint: orgs without the seeded store can't create inventory items ("Store not configured"). |
+
+### Deployment, environment and test gaps (added 2026-11-03)
+
+| ID | Severity | Issue | Where |
+|---|---|---|---|
+| KI-39 | High | Deploy scripts and the app image never run Alembic. Migrations are a manual human step against production; forgetting it deploys code ahead of the schema. | `deploy.sh`, `deploy.ps1`, `quick-update.ps1`, `backend/Dockerfile` |
+| KI-40 | High | `gcloud run deploy --set-env-vars` replaces all service env vars on each deploy and the scripts omit `CORS_ORIGINS`/`MEDIA_CDN_BASE_URL` (so CORS may fall back to `*`, KI-24). Unverified what is set on the live service. | `deploy.sh`, `quick-update.ps1` |
+| KI-41 | Medium | `.github/workflows/deploy.yml` was stale (triggers on `main`, other service names, port 8000, plaintext non-secret env). Changed to manual `workflow_dispatch`; still not safe to run. | `.github/workflows/deploy.yml` |
+| KI-42 | High | `backend/.env` is the production DB, loaded implicitly by `db/session.py` and `alembic/env.py`; root `docker-compose.yml` loads it too and mounts the source with `--reload`. Mitigated for Claude by `.claude/hooks/guard.py`, not for humans. | `backend/db/session.py`, `backend/alembic/env.py`, `docker-compose.yml` |
+| KI-43 | Medium | Integration tests assume pre-existing employees/clients/contracts. Against an empty seeded Docker DB (2026-11-03): 68 passed, 11 failed, 34 errors, 32 skipped. `httpx` is missing from `requirements.txt` (`test_employee_asset_report.py` cannot be collected). Only 3 files run offline. | `backend/tests/`, `backend/requirements.txt` |
+| KI-44 | Low | Runtime mismatch: Docker image uses Python 3.11 / Node 18; local venv is Python 3.13 and Node 25. Effects Unverified. | `backend/Dockerfile`, `frontend/Dockerfile` |
+| KI-45 | Low | Stale tracked files: `backend/FINAL_STATUS.md`, `MIGRATION_*.md` (Mongo era), `test_result.md`, `test_reports/`, `memory/PRD.md`, `design_guidelines.json`, `.emergent/`. | repo root, `backend/` |
 
 ## Tech Debt
 

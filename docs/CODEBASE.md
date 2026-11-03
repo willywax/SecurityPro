@@ -87,7 +87,7 @@ migrated to PostgreSQL + SQLAlchemy async. Remnants of the Mongo era still exist
  ┌────────────────────────────┐          ┌────────────────────────────────────┐
  │ PostgreSQL (Neon)          │          │ GCS bucket (GCS_BUCKET_NAME)       │
  │ 38 tables, Alembic head    │          │  employees/photos/<emp_id>/<uuid>  │
- │ fd2e9b24cce8               │          │  employees/documents/<emp_id>/...  │
+ │ head 289a5091ff2e          │          │  employees/documents/<emp_id>/...  │
  └────────────────────────────┘          │ Signed URLs (60 min) or CDN URL    │
                                          └────────────────────────────────────┘
 ```
@@ -119,7 +119,7 @@ SecurityPro/
 ├── backend/
 │   ├── server.py              # FastAPI app, lifespan, router registration, /api/organization
 │   ├── seed.py                # idempotent seed (org, admin user, zones/regions, store, asset types, items)
-│   ├── alembic.ini, alembic/  # env.py (async), 19 migrations in versions/
+│   ├── alembic.ini, alembic/  # env.py (async), 22 migrations in versions/
 │   ├── db/                    # session.py (engine), dependencies.py (get_db), base.py (model imports for Alembic)
 │   ├── models/                # SQLAlchemy models (+ legacy Mongo-era pydantic in models/__init__.py)
 │   ├── schemas/               # base.py, auth.py only

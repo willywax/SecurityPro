@@ -20,10 +20,19 @@ Where code and docs disagree, the code wins — fix the doc.
 | Understand a business rule | [BUSINESS_RULES.md](BUSINESS_RULES.md) |
 | Start making changes | [AGENT_QUICKSTART.md](AGENT_QUICKSTART.md) |
 | Check known issues | [KNOWN_ISSUES.md](KNOWN_ISSUES.md) |
+| Big picture / where to extend | [ARCHITECTURE.md](ARCHITECTURE.md) |
+| Invariants + migration rules | [DATA_MODEL.md](DATA_MODEL.md) |
+| Glossary + core rules | [DOMAIN.md](DOMAIN.md) |
+| Deploy, rollback, env var names | [DEPLOYMENT.md](DEPLOYMENT.md) |
+| What to improve next | [ROADMAP.md](ROADMAP.md) |
+| Why it is built this way | [decisions/](decisions/README.md) |
+
+`ARCHITECTURE`, `DATA_MODEL` and `DOMAIN` are short curated layers; `CODEBASE`, `DATABASE` and `BUSINESS_RULES` are the detailed
+reference behind them. Agent entry point: `CLAUDE.md` at the repo root.
 
 ## Last Updated
-2026-09-29 — generated from branch `changes` at commit `15c8d3f` ("Persist list-page filters in the URL
-via a shared useFilterState hook"). Alembic head: `fd2e9b24cce8`.
+2026-11-03 — setup refresh on branch `chore/claude-setup`: Alembic head is `289a5091ff2e` (22 migration files), 9 test files,
+KI-01 … KI-45. The stats table below was generated 2026-09-29 at commit `15c8d3f` and is approximate where it disagrees.
 
 ## Codebase Stats
 | Metric | Count | Notes |
@@ -33,8 +42,8 @@ via a shared useFilterState hook"). Alembic head: `fd2e9b24cce8`.
 | Total DB tables | 38 | + `alembic_version`; 2 more legacy models (`assets`, `asset_issuances`) whose tables were dropped |
 | Total API endpoints | 151 | registered (148 in 22 routers + 3 in `server.py`); 8 more in the unregistered `routers/assets.py` |
 | Total frontend pages | 38 page components | 36 routed (+ `/settings` placeholder), `ZoneManagerDashboard` rendered inside `/dashboard`, `AssetList`/`AssetDetail` unrouted |
-| Alembic migrations | 19 | linear chain |
-| Known issues logged | 38 (KI-01 … KI-38) | plus tech-debt and performance sections |
+| Alembic migrations | 22 (was 19) | linear chain, head `289a5091ff2e` |
+| Known issues logged | 45 (KI-01 … KI-45) | plus tech-debt and performance sections |
 
 ## Related files outside `docs/`
 - `DEPLOYMENT_GUIDE.md` — Cloud Run deployment (scripts: `deploy.ps1`, `deploy.sh`, `quick-update.ps1`).

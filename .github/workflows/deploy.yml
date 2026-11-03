@@ -1,8 +1,9 @@
 name: Deploy to Cloud Run
 
+# DORMANT (see docs/DEPLOYMENT.md, KI-41): real deploys use deploy.sh / quick-update.ps1.
+# Service names, port and branch here are stale. Manual trigger only so a push cannot deploy.
 on:
-  push:
-    branches: [main]
+  workflow_dispatch:
 
 env:
   PROJECT_ID: ${{ secrets.GCP_PROJECT_ID }}
