@@ -90,3 +90,14 @@ cicd-key.json
 # Environment files
 *.env
 *.env.*
+
+# Claude Code local-only files
+CLAUDE.local.md
+.claude/settings.local.json
+
+# Runtime junk (never commit)
+backend/logs/
+backend/uploads/
+backend/*.sql
+backend/*.sql~
+backend/=*

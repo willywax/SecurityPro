@@ -1,0 +1,22 @@
+# Disposable local Postgres for development and tests. NOT production.
+#   docker compose -f docker-compose.test.yml up -d
+#   export DATABASE_URL="postgresql+asyncpg://test:test@localhost:5433/securitypro_test"
+# Data lives in tmpfs and is wiped when the container stops.
+# NOTE: the default docker-compose.yml loads backend/.env (the production DB). Do not use it.
+services:
+  db-test:
+    image: postgres:16-alpine
+    container_name: securitypro-db-test
+    environment:
+      POSTGRES_USER: test
+      POSTGRES_PASSWORD: test
+      POSTGRES_DB: securitypro_test
+    ports:
+      - "5433:5432"
+    tmpfs:
+      - /var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U test -d securitypro_test"]
+      interval: 2s
+      timeout: 3s
+      retries: 20
