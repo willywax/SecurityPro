@@ -1,5 +1,5 @@
 ---
-last_updated: 2026-11-03
+last_updated: 2026-11-04
 generated_by: codebase analysis
 status: auto-generated — keep in sync when making changes
 ---
@@ -636,5 +636,4 @@ filtered total-count query and, for scoped roles, a zone-assignment lookup.
 - `roles.role_slug`: nullable String, indexed. Existing role records remain compatible. Startup seeds one system `site_manager` role per organization with the permissions from `middleware/permissions.py`. Existing roles still use inline authorization; the JSON is not a general permission engine.
 - `user_site_assignments` (`models/user_site_assignment.py`): base columns + `user_id UUID NOT NULL FK users ON DELETE CASCADE`, `site_id UUID NOT NULL FK sites ON DELETE CASCADE`, `assigned_date Date NOT NULL`, `status String NOT NULL DEFAULT active` with active/inactive check. Indexes: org_id, user_id, site_id, `(org_id, user_id, status)`. Replacements retain inactive history.
 - `events` (`models/event.py`): base columns + `site_id UUID NOT NULL FK sites ON DELETE CASCADE`, `title String(200) NOT NULL`, `description Text NOT NULL`, `event_date Date NOT NULL`, `status String NOT NULL DEFAULT open`. Indexes: org_id, site_id.
-- New head `b8d2f0a4c6e1_add_user_site_assignments`, following `a7c1e9d3b5f2`. Upgrade skips existing tables/role_slug and uses enum `ADD VALUE IF NOT EXISTS`. Production migration has not been run.
-
+- New head `b8d2f0a4c6e1_add_user_site_assignments`, following `a7c1e9d3b5f2`. Upgrade skips existing tables/role_slug and uses enum `ADD VALUE IF NOT EXISTS`. Production was verified at this head on 2026-11-04 before the GCP release; the release did not run migrations.

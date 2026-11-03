@@ -1,6 +1,6 @@
 ---
-last_updated: 2026-11-03
-status: pipeline written and syntax-checked (YAML parses, PowerShell parses) but NEVER RUN. Nothing here was executed against GCP or GitHub. "Unverified" marks inference.
+last_updated: 2026-11-04
+status: direct GCP release verified 2026-11-04; GitHub pipeline still unconfigured/unverified. "Unverified" marks inference.
 ---
 
 # Deployment
@@ -157,3 +157,16 @@ every env var on the service, KI-40), run migrations yourself first, and build f
   Registry naming is a separate change.
 - KI-42 root `docker-compose.yml` loads `backend/.env` (production). Use `docker-compose.test.yml`.
 - A traffic rollback does not undo migrations or data written by the failed release.
+
+## Verified release — 2026-11-04 (Africa/Nairobi)
+
+- User-authorized direct GCP fallback deployed source commit `20c94f6` (including the employee list response-envelope fix) to project `elitagroup`, region `us-central1`.
+- GitHub deployment could not be used: the Workload Identity repository secrets and `production` environment were absent. No IAM/pipeline setup was changed.
+- Clean source archive explicitly included application directories and excluded local environments, credentials, uploads and the legacy backup script.
+- Images: `gcr.io/elitagroup/securitypro-backend:release-20c94f6-20261104` and `gcr.io/elitagroup/securitypro-frontend:release-20c94f6-20261104`.
+- Cloud Build: backend `0e9487fa-792e-445e-9d3a-f03fb71c65c7`; frontend `b9df5102-713a-4623-9f5a-f32fe2a8049c`; both succeeded.
+- Live revisions: `securitypro-backend-r20c94f6-1104`, `securitypro-frontend-r20c94f6-1104`, each receiving 100% traffic after candidate checks. Existing runtime environment, secrets and service settings were preserved.
+- Rollback revisions: `securitypro-backend-r70a9d7e-0929`, `securitypro-frontend-r70a9d7e-0929`.
+- Production was already at Alembic head `b8d2f0a4c6e1`; no migration was executed during this release.
+- Pre-release PostgreSQL 17 custom-format backup streamed directly to private GCS: `gs://elitagroup-securitypro-backups/releases/20261104-20c94f6/pre-release.dump` (3,560,946 bytes). Uniform bucket access and public access prevention enabled. `pg_restore --list` verified the archive; no local dump or secret file was written.
+- Validation: backend regression suite 24 passed / 1 skipped; two frontend response-envelope tests passed; cloud frontend/backend builds passed. Local browser exercised admin site assignment, site-manager navigation, staff/site read-only controls, log/event creation and restricted route redirect without JS errors or API failures. Production checks verified health, new OpenAPI routes and role, frontend bundle/API URL and login page render. No production user-data mutations were used for smoke tests.
