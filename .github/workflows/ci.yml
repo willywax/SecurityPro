@@ -1,10 +1,12 @@
 name: CI
 
 # Checks only. Never deploys, never touches production: uses a throwaway Postgres service container.
+# Also called by deploy.yml as the release gate (workflow_call).
 on:
   pull_request:
   push:
     branches: [emergent]
+  workflow_call:
 
 jobs:
   backend:

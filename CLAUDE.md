@@ -10,6 +10,8 @@ FastAPI + async SQLAlchemy + PostgreSQL (Neon) backend, React 19 + Vite frontend
   touches production. A hook blocks those commands unless `DATABASE_URL=` points at localhost.
 - Develop and test against the disposable Docker DB only (below). Never read `.env` / `gcs-key.json`.
 - Never run `gcloud`, `deploy.*`, `quick-update.ps1`, or `git push`. Production migrations are run by the human.
+  Releases: the human runs `.\deploy.ps1` (or `./deploy.sh`), which pushes and starts the GitHub Actions pipeline
+  (`.github/workflows/deploy.yml`, never run yet: KI-48). Details: `docs/DEPLOYMENT.md`.
 - Everything must keep working: employee data with contracts, assets, allocations, zones, payroll, invoices.
   See "Definition of done".
 
@@ -29,7 +31,7 @@ docker compose -f docker-compose.test.yml down             # wipe the test DB
 - Only the 5 test files above run without a live server (`test_employee_status_history.py` needs the Docker DB and skips otherwise). Other `backend/tests/*.py` are live-server tests (`REACT_APP_BACKEND_URL`)
   that assume pre-existing data: on an empty seeded DB 68 pass / 11 fail / 34 error (KI-43). `test_assets.py` is dead.
 - Never use root `docker-compose.yml` (it loads `backend/.env` = production).
-- Not verified: Docker image builds, any deploy script, `gcloud` rollback, GitHub Actions.
+- Not verified: Docker image builds, the deploy pipeline/scripts (YAML and PowerShell parse only), `gcloud` rollback, GitHub Actions.
 
 ## Conventions that differ from defaults
 - Backend routers hold everything (inline Pydantic schemas, no service layer). Every query filters `org_id` from the

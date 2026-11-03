@@ -1,5 +1,10 @@
 # GCP Deployment Guide for SecurityPro
 
+> **Releases now go through the pipeline: run `.\deploy.ps1` (or `./deploy.sh`). See [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md).**
+> This file is kept as the manual break-glass reference. Its `gcloud run deploy --set-env-vars` commands REPLACE all
+> service env vars (KI-40) and it has no migration step (KI-39). `quick-update.ps1` only forwards to `deploy.ps1`, and
+> `deploy.ps1` no longer accepts `-SkipBuild` / `-NoVersionBump`.
+
 This guide explains how to deploy the SecurityPro application (frontend and backend) to Google Cloud Platform using Cloud Run.
 
 ## Prerequisites

@@ -1,56 +1,159 @@
 ---
 last_updated: 2026-11-03
-status: derived from repo files and git history; nothing here was executed (no gcloud, no production access). "Unverified" marks inference.
+status: pipeline written and syntax-checked (YAML parses, PowerShell parses) but NEVER RUN. Nothing here was executed against GCP or GitHub. "Unverified" marks inference.
 ---
 
 # Deployment
+
+## TL;DR
+```
+.\deploy.ps1                       # Windows: push + release frontend and backend
+.\deploy.ps1 -Service frontend     # frontend only
+.\deploy.ps1 -RunMigrations        # also apply Alembic migrations to production first (take a Neon restore point!)
+./deploy.sh [--service frontend] [--migrate]      # bash equivalent
+```
+One command pushes your commits to GitHub and starts the **Deploy to Cloud Run** GitHub Actions pipeline, then follows it
+until it finishes. Everything that touches GCP happens inside the pipeline; your machine never needs `gcloud` or production
+secrets for a release. Claude never runs these (CLAUDE.md): the human does.
 
 ## Environments
 | Env | What | Notes |
 |---|---|---|
 | Local / test | Docker Postgres 16 on `:5433` (`docker-compose.test.yml`, tmpfs, disposable), backend `uvicorn` on :8000, Vite on :5173 | `DATABASE_URL` must be exported in every shell |
-| Production | Google Cloud Run, project `elitagroup` (hard-coded in scripts), region `us-central1`; services `securitypro-backend` (port 8080, 1Gi) and `securitypro-frontend` (nginx, port 80, 512Mi); DB Neon Postgres; GCS bucket | **`backend/.env` points at the production DB** |
+| CI | GitHub Actions, throwaway Postgres service container | `ci.yml`, never touches production |
+| Production | Google Cloud Run, project `elitagroup`, region `us-central1`; services `securitypro-backend` (port 8080, 1Gi) and `securitypro-frontend` (nginx, port 80, 512Mi); DB Neon Postgres; GCS bucket | **`backend/.env` points at the production DB** |
 
-## Which deploy path is real (figured out from git history; Unverified by the owner)
-- **Real (manual, from a developer machine):** `deploy.sh`, `deploy.ps1`, `quick-update.ps1` + `backend/cloudbuild.yaml`,
-  `frontend/cloudbuild.yaml`, described in `DEPLOYMENT_GUIDE.md`. Newest history (May–June 2026), matches `backend/Dockerfile`
-  (port 8080) and the Cloud Run names used in commit messages ("fx images on production").
-- **Dead:** `.github/workflows/deploy.yml` (last touched 2026-04-30). It triggered on `main`, which is 19+ commits behind the
-  default branch `emergent`, targeted different service names (`securitypro-api`/`securitypro-web`) and port 8000. It is now
-  `workflow_dispatch` only so a push cannot deploy to the wrong services. Delete it once confirmed unused.
-- `.github/workflows/ci.yml` (new, Unverified until it runs on GitHub) runs offline tests, migration chain and frontend build on PRs.
-  Its steps were verified locally with the existing dev venv (single head, chain from scratch, downgrade/upgrade, 22 offline tests,
-  `npm run build`). NOT verified: a clean `pip install -r requirements-prod.txt` (a fresh Python 3.13 venv did not finish
-  resolving in ~8 minutes, so CI may be slow or need pinned versions; CI uses Python 3.11).
+## The pipeline (`.github/workflows/deploy.yml`)
+Trigger: manual (`workflow_dispatch`) from `deploy.ps1` / `deploy.sh` or the GitHub Actions UI. Inputs: `service`
+(`both` | `frontend` | `backend`) and `run_migrations` (boolean, default false). Only runs from branch `emergent`; one deploy at a
+time (`concurrency: deploy-production`).
 
-## Release steps (use `/release`; Claude prepares, the human executes)
-1. On `emergent`, clean tree, `/ship-check` PASS. `deploy.sh` tags images with the git short SHA, so commit first.
-2. **Migrations first, by the human**, against production: `cd backend && venv/Scripts/alembic.exe upgrade head`
-   (reads `backend/.env`). The deploy scripts and the app image **do not run migrations** (KI-39). Take a Neon restore
-   point/branch beforehand (Unverified: confirm the team's backup method).
-3. Deploy: `./deploy.sh` or `.\quick-update.ps1` with `DATABASE_URL`, `JWT_SECRET_KEY`, `GCS_BUCKET_NAME`, `GCS_PROJECT_ID` set in the
-   shell. Backend first, then frontend built with `VITE_API_URL` = backend URL.
-4. Smoke test: `GET /api/health`, login, employee list/detail, a contract, asset overview, one `zone_manager` view.
+```
+guard ──► ci (ci.yml as a reusable workflow) ──► backend ──► frontend
+```
+| Stage | What it does |
+|---|---|
+| `guard` | Fails unless the ref is `emergent`. Image tag = git short SHA (7 chars), so every image maps to a commit. |
+| `ci` | Re-runs `ci.yml`: single Alembic head, migration chain from scratch, downgrade/upgrade, 5 offline test files, `npm run build`. A failure stops the release. |
+| `backend` | (job uses the `production` environment) authenticate to GCP with Workload Identity Federation, build the image with Cloud Build from a **clean checkout** (`backend/cloudbuild.yaml` → `gcr.io/elitagroup/securitypro-backend:<sha>`), **migration gate**, then release the revision (below). |
+| `frontend` | Runs after the backend (or alone). Reads the live backend URL, builds with `_VITE_API_URL=<backend url>` (`frontend/cloudbuild.yaml` → `gcr.io/elitagroup/securitypro-frontend:<sha>`), then releases the revision. Skipped if the backend job failed. |
+
+### Migration gate (backend job)
+The pipeline pulls the freshly built image and runs `python -m alembic current` against production (`DATABASE_URL`
+secret, never printed):
+- database at head → continue;
+- not at head and `run_migrations` **false** → the run **fails before anything is deployed** (this closes KI-39: code can no
+  longer ship ahead of its schema);
+- not at head and `run_migrations` **true** → `alembic upgrade head`, re-check, then deploy.
+
+Migrations must stay backward compatible: rollback restores the old image against the new schema (DATA_MODEL.md). The
+database is **never** rolled back by the pipeline.
+
+### Release a revision (`.github/actions/cloudrun-release`)
+Used by both services:
+1. Records the revision currently serving 100% of traffic (the rollback target).
+2. `gcloud run deploy --image <sha image> --no-traffic --tag candidate`. **Only the image changes**: env vars, secrets
+   (`gcs-key`), memory/CPU/scaling and CORS settings stay as configured on the service (this closes KI-40; it also means the
+   workflow cannot set env vars. Change those on the service itself).
+3. Smoke-tests the candidate URL with no user traffic: backend `GET /api/health` must contain `healthy`; frontend `GET /`
+   must contain `id="root"`.
+4. Promotes the candidate to 100% traffic, then smoke-tests the live URL.
+5. If the live check fails, traffic goes back to the recorded previous revision automatically and the run fails.
+6. Removes the `candidate` tag. A summary (image, URL, rollback revision) is written to the run page.
+
+If a service does not exist yet, the run fails with a clear message: creating a service is a one-time manual bootstrap.
+
+## One-time setup (human, once) — all Unverified
+The old `GCP_SA_KEY` JSON key is **not** used; the pipeline uses Workload Identity Federation (no long-lived key in GitHub).
+
+1. **GCP** (needs project-admin; replace `OWNER/REPO` with the GitHub repository):
+   ```bash
+   PROJECT_ID=elitagroup
+   PROJECT_NUMBER=$(gcloud projects describe $PROJECT_ID --format='value(projectNumber)')
+   gcloud iam service-accounts create github-deployer --project $PROJECT_ID
+   SA=github-deployer@$PROJECT_ID.iam.gserviceaccount.com
+   gcloud iam workload-identity-pools create github --location=global --project $PROJECT_ID
+   gcloud iam workload-identity-pools providers create-oidc github-oidc --location=global --project $PROJECT_ID \
+     --workload-identity-pool=github --issuer-uri=https://token.actions.githubusercontent.com \
+     --attribute-mapping="google.subject=assertion.sub,attribute.repository=assertion.repository" \
+     --attribute-condition="assertion.repository=='OWNER/REPO'"
+   gcloud iam service-accounts add-iam-policy-binding $SA --project $PROJECT_ID --role roles/iam.workloadIdentityUser \
+     --member "principalSet://iam.googleapis.com/projects/$PROJECT_NUMBER/locations/global/workloadIdentityPools/github/attribute.repository/OWNER/REPO"
+   # Roles the deployer needs (Unverified: trim or extend after the first run):
+   for ROLE in roles/run.admin roles/cloudbuild.builds.editor roles/storage.admin roles/logging.viewer roles/serviceusage.serviceUsageConsumer; do
+     gcloud projects add-iam-policy-binding $PROJECT_ID --member serviceAccount:$SA --role $ROLE
+   done
+   # Allow it to deploy services that run as their runtime service account:
+   gcloud iam service-accounts add-iam-policy-binding <RUNTIME_SA_EMAIL> --member serviceAccount:$SA --role roles/iam.serviceAccountUser
+   ```
+   Print the provider resource name for step 2:
+   `projects/$PROJECT_NUMBER/locations/global/workloadIdentityPools/github/providers/github-oidc`.
+2. **GitHub repository secrets** (Settings → Secrets and variables → Actions):
+   | Secret | Value |
+   |---|---|
+   | `GCP_WORKLOAD_IDENTITY_PROVIDER` | the provider resource name above |
+   | `GCP_DEPLOY_SERVICE_ACCOUNT` | `github-deployer@elitagroup.iam.gserviceaccount.com` |
+3. **GitHub environment `production`** (Settings → Environments): add **required reviewers** (this is the approval gate:
+   both deploy jobs wait for it) and restrict deployment branches to `emergent`. Add the environment secret
+   `DATABASE_URL` = the production Neon URL (same value the backend service uses; used only by the migration gate).
+4. **Local machine**: install the GitHub CLI and run `gh auth login`. Check everything with `.\validate-deployment.ps1`
+   (read-only; lists missing secrets by name, never reads `backend/.env` or key files).
+5. Optional hardening: protect `emergent` (require the CI check) so a release cannot come from unreviewed code.
+
+## Release steps (normal day)
+1. Work on `emergent`, run `/ship-check` (Claude) until PASS, commit.
+2. **Only if the release contains a new migration:** take a Neon restore point/branch first (Unverified: confirm the team's
+   backup method), then deploy with `-RunMigrations` / `--migrate`.
+3. `.\deploy.ps1` (or `./deploy.sh`). It checks the tree is clean and on `emergent`, shows the commits it will push, asks for
+   confirmation, pushes, starts the pipeline and streams its status. Approve the run on GitHub if reviewers are required.
+4. Smoke test by hand after it reports success: login, employee list/detail, a contract, asset overview, one `zone_manager`
+   view. The pipeline only checks `/api/health` and that the SPA shell loads.
+5. If `-RunMigrations` was used, update `docs/DATABASE.md` (current head, applied note).
+
+Useful: `.\check-status.ps1` (needs `gcloud`) shows the live revisions; the run page (link printed by `deploy`) shows logs.
 
 ## Rollback
-- Redeploy/shift traffic to the previous Cloud Run revision (or previous image tag) for backend and frontend:
-  `gcloud run services update-traffic <service> --region us-central1 --project elitagroup --to-revisions=<rev>=100` (Unverified).
-  `DEPLOYMENT_GUIDE.md` documents redeploying an older image tag (`gcr.io/<project>/securitypro-backend:<tag>`).
-- The database is **not** rolled back. Therefore every migration must be backward compatible with the previous release
-  (see [DATA_MODEL.md](DATA_MODEL.md)). Data restore = Neon restore (Unverified).
+- **Automatic:** a failed live smoke test returns traffic to the previous revision (see above). A failed candidate test never
+  receives traffic.
+- **Manual (code):** redeploy an older commit (`git revert` then `.\deploy.ps1`), or shift traffic in Cloud Run to the previous
+  revision: `gcloud run services update-traffic <service> --region us-central1 --project elitagroup --to-revisions=<rev>=100`
+  (the previous revision name is in the run summary). Images stay at `gcr.io/elitagroup/securitypro-<service>:<sha>`.
+- **Database:** never rolled back. This is why migrations must be backward compatible. Data restore = Neon restore (Unverified).
+
+## Break-glass (pipeline unavailable)
+`DEPLOYMENT_GUIDE.md` documents the old manual `gcloud` commands. If you use them, do **not** pass `--set-env-vars` (it replaces
+every env var on the service, KI-40), run migrations yourself first, and build from a clean checkout.
+`quick-update.ps1` now just forwards to `deploy.ps1`.
+
+## Files
+| File | Role |
+|---|---|
+| `.github/workflows/deploy.yml` | the pipeline |
+| `.github/actions/cloudrun-release/action.yml` | deploy-no-traffic → smoke → promote → smoke → auto-rollback |
+| `.github/workflows/ci.yml` | checks; also the release gate (`workflow_call`) |
+| `deploy.ps1` / `deploy.sh` | the one-command trigger (checks, push, start, watch) |
+| `validate-deployment.ps1` | read-only preflight, also run by `deploy.ps1` |
+| `.gcloudignore` | excludes `.env`, keys, `node_modules`, `venv`, docs, tests from `gcloud builds submit` uploads |
+| `backend/cloudbuild.yaml`, `frontend/cloudbuild.yaml` | image builds (unchanged) |
+| `check-status.ps1` | read-only status via `gcloud` (unchanged) |
 
 ## Environment variable names (values never in repo)
-- Backend: `DATABASE_URL`, `JWT_SECRET_KEY`, `CORS_ORIGINS`, `GCS_BUCKET_NAME`, `GOOGLE_APPLICATION_CREDENTIALS`
-  (Cloud Run secret `gcs-key`), `MEDIA_CDN_BASE_URL` (optional; `CDN_BASE_URL` also read), `PORT` (Cloud Run), `GCS_PROJECT_ID`
-  (passed by scripts, not read by code).
-- Frontend (build-time): `VITE_API_URL`.
+- Backend (set **on the Cloud Run service**, preserved by the pipeline): `DATABASE_URL`, `JWT_SECRET_KEY`, `CORS_ORIGINS`,
+  `GCS_BUCKET_NAME`, `GOOGLE_APPLICATION_CREDENTIALS` (Cloud Run secret `gcs-key`), `MEDIA_CDN_BASE_URL` (optional;
+  `CDN_BASE_URL` also read), `PORT` (Cloud Run), `GCS_PROJECT_ID`.
+- Frontend (build-time): `VITE_API_URL` (the pipeline passes the live backend URL).
 - Tests: `REACT_APP_BACKEND_URL`, `DAILY_LOGS_DB_TEST`.
-- GitHub secrets referenced by the dormant workflow: `GCP_PROJECT_ID`, `GCP_SA_KEY`, `GCP_RUN_SA_EMAIL`, `DATABASE_URL`,
-  `SECRET_KEY`, `GCS_BUCKET_NAME`, `VITE_API_URL`.
+- GitHub: secrets `GCP_WORKLOAD_IDENTITY_PROVIDER`, `GCP_DEPLOY_SERVICE_ACCOUNT` (repository) and `DATABASE_URL`
+  (`production` environment).
 
 ## Known deployment risks
-- KI-39 no migration step in scripts. KI-40 `--set-env-vars` replaces all env vars and omits `CORS_ORIGINS`/`MEDIA_CDN_BASE_URL`,
-  so CORS falls back to `*` unless set elsewhere (Unverified what is currently set on the service).
+- **The pipeline has never run.** Expect first-run fixes (IAM roles, Cloud Build permissions, `docker pull` from `gcr.io`,
+  the `python -m alembic` entry inside the image). Run `-Service frontend` first: it has no database step.
+- The migration gate connects to the production database from a GitHub runner, so Neon must accept connections from the
+  internet (it normally does). `DATABASE_URL` is stored in GitHub; rotate it with the service when it changes.
+- Cold starts run seed + contract expiry across all orgs (KI-25, KI-36) and the candidate revision does that too.
+  Python/Node differ between Docker and local (KI-44).
+- `gcr.io` is served by Artifact Registry; the image names were kept so rollback by tag keeps working. Migrating to Artifact
+  Registry naming is a separate change.
 - KI-42 root `docker-compose.yml` loads `backend/.env` (production). Use `docker-compose.test.yml`.
-- Every cold start runs seed + contract expiry across all orgs (KI-25, KI-36). Python/Node differ: Docker uses Python 3.11 /
-  Node 18, local machine has 3.13 / 25 (KI-44).
+- A traffic rollback does not undo migrations or data written by the failed release.

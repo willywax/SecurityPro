@@ -1,151 +1,166 @@
 name: Deploy to Cloud Run
 
-# DORMANT (see docs/DEPLOYMENT.md, KI-41): real deploys use deploy.sh / quick-update.ps1.
-# Service names, port and branch here are stale. Manual trigger only so a push cannot deploy.
+# Production release pipeline (see docs/DEPLOYMENT.md). Manual trigger only: run it with `.\deploy.ps1` / `./deploy.sh`
+# (which push, then start this workflow) or from the GitHub Actions UI.
+#
+#   guard -> ci (reusable ci.yml) -> backend -> frontend
+#
+# Safety properties:
+#   * only runs from the `emergent` branch, one deploy at a time;
+#   * both deploy jobs use the `production` environment (configure required reviewers there = approval gate);
+#   * images are built by Cloud Build from a clean checkout (no .env / key files can be uploaded);
+#   * the backend is only deployed when the production database is at the Alembic head; pending migrations fail the
+#     run unless `run_migrations` is ticked (take a Neon restore point first);
+#   * deploys change ONLY the image (env vars / secrets / scaling of the service are preserved);
+#   * the new revision is smoke-tested with no traffic, promoted, tested again, and rolled back automatically on failure.
 on:
   workflow_dispatch:
+    inputs:
+      service:
+        description: Which service to release
+        type: choice
+        options: [both, frontend, backend]
+        default: both
+      run_migrations:
+        description: Run `alembic upgrade head` on the production database before deploying the backend
+        type: boolean
+        default: false
+
+concurrency:
+  group: deploy-production
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+  id-token: write
 
 env:
-  PROJECT_ID: ${{ secrets.GCP_PROJECT_ID }}
+  PROJECT_ID: elitagroup
   REGION: us-central1
-  BACKEND_SERVICE: securitypro-api
-  FRONTEND_SERVICE: securitypro-web
-  REGISTRY: us-central1-docker.pkg.dev
+  BACKEND_SERVICE: securitypro-backend
+  FRONTEND_SERVICE: securitypro-frontend
 
 jobs:
-  # ──────────────────────────────────────────────
-  deploy-backend:
-    name: Deploy Backend
+  guard:
+    name: Guard
     runs-on: ubuntu-latest
-
+    outputs:
+      tag: ${{ steps.vars.outputs.tag }}
     steps:
-      - name: Checkout
-        uses: actions/checkout@v4
-
-      - name: Authenticate to GCP
-        uses: google-github-actions/auth@v2
-        with:
-          credentials_json: ${{ secrets.GCP_SA_KEY }}
-
-      - name: Setup Cloud SDK
-        uses: google-github-actions/setup-gcloud@v2
-
-      - name: Configure Docker for Artifact Registry
-        run: gcloud auth configure-docker us-central1-docker.pkg.dev
-
-      - name: Build and Push Backend Image
+      - name: Only release from emergent
         run: |
-          IMAGE=$REGISTRY/$PROJECT_ID/securitypro/api
-          docker build -t $IMAGE:$GITHUB_SHA -t $IMAGE:latest ./backend
-          docker push $IMAGE:$GITHUB_SHA
-          docker push $IMAGE:latest
+          if [ "$GITHUB_REF" != "refs/heads/emergent" ]; then
+            echo "::error::Deploys run only from the emergent branch (got $GITHUB_REF)."
+            exit 1
+          fi
+      - id: vars
+        run: echo "tag=${GITHUB_SHA::7}" >> "$GITHUB_OUTPUT"
 
-      - name: Deploy Backend to Cloud Run
-        run: |
-          IMAGE=$REGISTRY/$PROJECT_ID/securitypro/api
-          gcloud run deploy $BACKEND_SERVICE \
-            --image $IMAGE:$GITHUB_SHA \
-            --region $REGION \
-            --platform managed \
-            --allow-unauthenticated \
-            --min-instances 1 \
-            --max-instances 3 \
-            --memory 512Mi \
-            --cpu 1 \
-            --port 8000 \
-            --set-env-vars "DATABASE_URL=${{ secrets.DATABASE_URL }}" \
-            --set-env-vars "JWT_SECRET_KEY=${{ secrets.SECRET_KEY }}" \
-            --set-env-vars "GCS_BUCKET_NAME=${{ secrets.GCS_BUCKET_NAME }}" \
-            --set-env-vars "GCS_PROJECT_ID=${{ secrets.GCP_PROJECT_ID }}" \
-            --set-env-vars "CORS_ORIGINS=${{ secrets.VITE_API_URL }}" \
-            --set-env-vars "ALGORITHM=HS256" \
-            --set-env-vars "ACCESS_TOKEN_EXPIRE_MINUTES=30" \
-            --set-env-vars "REFRESH_TOKEN_EXPIRE_DAYS=7" \
-            --service-account ${{ secrets.GCP_RUN_SA_EMAIL }}
+  ci:
+    name: CI gate
+    needs: guard
+    uses: ./.github/workflows/ci.yml
 
-      - name: Run Alembic Migrations
-        run: |
-          IMAGE=$REGISTRY/$PROJECT_ID/securitypro/api
-          # Create or update the migration job
-          gcloud run jobs create migrate-job \
-            --image $IMAGE:$GITHUB_SHA \
-            --region $REGION \
-            --set-env-vars "DATABASE_URL=${{ secrets.DATABASE_URL }}" \
-            --command "python" \
-            --args "-m,alembic,upgrade,head" \
-            --service-account ${{ secrets.GCP_RUN_SA_EMAIL }} \
-            --max-retries 1 || \
-          gcloud run jobs update migrate-job \
-            --image $IMAGE:$GITHUB_SHA \
-            --region $REGION \
-            --set-env-vars "DATABASE_URL=${{ secrets.DATABASE_URL }}"
-          # Execute and wait
-          gcloud run jobs execute migrate-job --region $REGION --wait
-
-      - name: Cleanup Old Backend Images
-        run: |
-          gcloud artifacts docker images list \
-            $REGISTRY/$PROJECT_ID/securitypro/api \
-            --sort-by="~CREATE_TIME" \
-            --format="get(version)" | \
-            tail -n +6 | \
-            xargs -I {} gcloud artifacts docker images delete \
-              "$REGISTRY/$PROJECT_ID/securitypro/api@{}" \
-              --quiet || true
-
-  # ──────────────────────────────────────────────
-  deploy-frontend:
-    name: Deploy Frontend
+  backend:
+    name: Backend
+    needs: [guard, ci]
+    if: ${{ inputs.service == 'backend' || inputs.service == 'both' }}
     runs-on: ubuntu-latest
-    needs: deploy-backend
-
+    environment: production
+    env:
+      TAG: ${{ needs.guard.outputs.tag }}
     steps:
-      - name: Checkout
-        uses: actions/checkout@v4
+      - uses: actions/checkout@v4
 
-      - name: Authenticate to GCP
-        uses: google-github-actions/auth@v2
+      - uses: google-github-actions/auth@v2
         with:
-          credentials_json: ${{ secrets.GCP_SA_KEY }}
+          workload_identity_provider: ${{ secrets.GCP_WORKLOAD_IDENTITY_PROVIDER }}
+          service_account: ${{ secrets.GCP_DEPLOY_SERVICE_ACCOUNT }}
 
-      - name: Setup Cloud SDK
-        uses: google-github-actions/setup-gcloud@v2
+      - uses: google-github-actions/setup-gcloud@v2
 
-      - name: Configure Docker for Artifact Registry
-        run: gcloud auth configure-docker us-central1-docker.pkg.dev
-
-      - name: Build and Push Frontend Image
+      - name: Build backend image (Cloud Build)
         run: |
-          IMAGE=$REGISTRY/$PROJECT_ID/securitypro/web
-          docker build \
-            --build-arg VITE_API_URL=${{ secrets.VITE_API_URL }} \
-            -t $IMAGE:$GITHUB_SHA \
-            -t $IMAGE:latest \
-            ./frontend
-          docker push $IMAGE:$GITHUB_SHA
-          docker push $IMAGE:latest
+          gcloud builds submit . \
+            --config backend/cloudbuild.yaml \
+            --substitutions TAG_NAME="$TAG" \
+            --project "$PROJECT_ID"
 
-      - name: Deploy Frontend to Cloud Run
+      - name: Migration gate (production database must be at the Alembic head)
+        env:
+          DATABASE_URL: ${{ secrets.DATABASE_URL }}
+          RUN_MIGRATIONS: ${{ inputs.run_migrations }}
         run: |
-          IMAGE=$REGISTRY/$PROJECT_ID/securitypro/web
-          gcloud run deploy $FRONTEND_SERVICE \
-            --image $IMAGE:$GITHUB_SHA \
-            --region $REGION \
-            --platform managed \
-            --allow-unauthenticated \
-            --min-instances 0 \
-            --max-instances 2 \
-            --memory 256Mi \
-            --cpu 1 \
-            --port 80
+          set -uo pipefail
+          IMAGE="gcr.io/$PROJECT_ID/securitypro-backend:$TAG"
+          gcloud auth configure-docker gcr.io --quiet
+          docker pull "$IMAGE"
+          alembic_cmd() { docker run --rm -e DATABASE_URL "$IMAGE" python -m alembic "$@"; }
 
-      - name: Cleanup Old Frontend Images
+          if alembic_cmd current 2>/dev/null | grep -q '(head)'; then
+            echo "Production database is at the Alembic head."
+            exit 0
+          fi
+
+          if [ "$RUN_MIGRATIONS" != "true" ]; then
+            echo "::error::The production database is NOT at this release's Alembic head. Nothing was deployed. Take a Neon restore point, then re-run with run_migrations=true (deploy.ps1 -RunMigrations)."
+            exit 1
+          fi
+
+          echo "Applying migrations (alembic upgrade head)..."
+          alembic_cmd upgrade head || { echo "::error::Migration failed; backend not deployed."; exit 1; }
+          alembic_cmd current 2>/dev/null | grep -q '(head)' || { echo "::error::Database is not at head after migration."; exit 1; }
+          echo "### Migrations applied (database now at head)" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Release backend revision
+        uses: ./.github/actions/cloudrun-release
+        with:
+          service: ${{ env.BACKEND_SERVICE }}
+          image: gcr.io/${{ env.PROJECT_ID }}/securitypro-backend:${{ env.TAG }}
+          project_id: ${{ env.PROJECT_ID }}
+          region: ${{ env.REGION }}
+          health_path: /api/health
+          expect: healthy
+
+  frontend:
+    name: Frontend
+    needs: [guard, ci, backend]
+    # Runs when the backend succeeded or was not requested; never after a failed/cancelled backend.
+    if: ${{ !cancelled() && needs.ci.result == 'success' && (inputs.service == 'frontend' || inputs.service == 'both') && (needs.backend.result == 'success' || needs.backend.result == 'skipped') }}
+    runs-on: ubuntu-latest
+    environment: production
+    env:
+      TAG: ${{ needs.guard.outputs.tag }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: google-github-actions/auth@v2
+        with:
+          workload_identity_provider: ${{ secrets.GCP_WORKLOAD_IDENTITY_PROVIDER }}
+          service_account: ${{ secrets.GCP_DEPLOY_SERVICE_ACCOUNT }}
+
+      - uses: google-github-actions/setup-gcloud@v2
+
+      - name: Resolve backend URL (baked into the frontend build as VITE_API_URL)
+        id: api
         run: |
-          gcloud artifacts docker images list \
-            $REGISTRY/$PROJECT_ID/securitypro/web \
-            --sort-by="~CREATE_TIME" \
-            --format="get(version)" | \
-            tail -n +6 | \
-            xargs -I {} gcloud artifacts docker images delete \
-              "$REGISTRY/$PROJECT_ID/securitypro/web@{}" \
-              --quiet || true
+          URL=$(gcloud run services describe "$BACKEND_SERVICE" --region "$REGION" --project "$PROJECT_ID" --format='value(status.url)')
+          [ -n "$URL" ] || { echo "::error::Backend service $BACKEND_SERVICE not found"; exit 1; }
+          echo "url=$URL" >> "$GITHUB_OUTPUT"
+
+      - name: Build frontend image (Cloud Build)
+        run: |
+          gcloud builds submit . \
+            --config frontend/cloudbuild.yaml \
+            --substitutions TAG_NAME="$TAG",_VITE_API_URL="${{ steps.api.outputs.url }}" \
+            --project "$PROJECT_ID"
+
+      - name: Release frontend revision
+        uses: ./.github/actions/cloudrun-release
+        with:
+          service: ${{ env.FRONTEND_SERVICE }}
+          image: gcr.io/${{ env.PROJECT_ID }}/securitypro-frontend:${{ env.TAG }}
+          project_id: ${{ env.PROJECT_ID }}
+          region: ${{ env.REGION }}
+          health_path: /
+          expect: 'id="root"'

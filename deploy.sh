@@ -1,65 +1,87 @@
 #!/bin/bash
-set -e
+# SecurityPro: ONE-COMMAND DEPLOY (bash twin of deploy.ps1).
+#
+# Pushes your commits to GitHub and starts the "Deploy to Cloud Run" pipeline (.github/workflows/deploy.yml), then
+# follows it to the end. The pipeline does the real work (CI gate, build, migration gate, smoke-tested release,
+# automatic rollback). This script never calls gcloud and needs no production secrets on your machine.
+#
+#   ./deploy.sh                     # release frontend + backend
+#   ./deploy.sh --service frontend  # frontend only (both | frontend | backend)
+#   ./deploy.sh --migrate           # also run `alembic upgrade head` on production (take a Neon restore point first)
+#   ./deploy.sh --yes               # no confirmation prompts
+#   ./deploy.sh --no-watch          # start the pipeline and return
+#
+# Docs: docs/DEPLOYMENT.md
+set -euo pipefail
+cd "$(dirname "$0")"
 
-PROJECT_ID="elitagroup"
-REGION="us-central1"
-TAG=$(git rev-parse --short HEAD)
+BRANCH=emergent
+WORKFLOW=deploy.yml
+SERVICE=both
+MIGRATE=false
+YES=false
+WATCH=true
 
-echo "==> Deploying SecurityPro  [tag: $TAG]"
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --service) SERVICE="${2:-}"; shift 2 ;;
+    --migrate) MIGRATE=true; shift ;;
+    --yes) YES=true; shift ;;
+    --no-watch) WATCH=false; shift ;;
+    *) echo "Unknown option: $1"; exit 1 ;;
+  esac
+done
+case "$SERVICE" in both|frontend|backend) ;; *) echo "x --service must be both, frontend or backend"; exit 1 ;; esac
 
-# ── Backend ──────────────────────────────────────────────────────────────────
-echo ""
-echo "[1/4] Building backend image..."
-gcloud builds submit \
-  --config backend/cloudbuild.yaml \
-  --substitutions TAG_NAME=$TAG \
-  --project $PROJECT_ID
+fail() { echo "x $*" >&2; exit 1; }
 
-echo "[2/4] Deploying backend to Cloud Run..."
-gcloud run deploy securitypro-backend \
-  --image gcr.io/$PROJECT_ID/securitypro-backend:$TAG \
-  --platform managed \
-  --region $REGION \
-  --allow-unauthenticated \
-  --port 8080 \
-  --memory 1Gi \
-  --cpu 1 \
-  --max-instances 10 \
-  --set-env-vars "DATABASE_URL=${DATABASE_URL},JWT_SECRET_KEY=${JWT_SECRET_KEY},GCS_BUCKET_NAME=${GCS_BUCKET_NAME},GCS_PROJECT_ID=${GCS_PROJECT_ID}" \
-  --set-secrets "GOOGLE_APPLICATION_CREDENTIALS=gcs-key:latest" \
-  --project $PROJECT_ID
+command -v gh >/dev/null || fail "GitHub CLI (gh) is not installed (https://cli.github.com)"
+gh auth status >/dev/null 2>&1 || fail "gh is not logged in (run: gh auth login)"
+[ "$(git rev-parse --abbrev-ref HEAD)" = "$BRANCH" ] || fail "Deploys run from '$BRANCH' (you are on '$(git rev-parse --abbrev-ref HEAD)')"
+[ -z "$(git status --porcelain --untracked-files=no)" ] || fail "Uncommitted changes to tracked files: commit or stash them first"
 
-BACKEND_URL=$(gcloud run services describe securitypro-backend \
-  --platform managed --region $REGION --project $PROJECT_ID \
-  --format "value(status.url)")
-echo "    Backend: $BACKEND_URL"
+git fetch origin "$BRANCH" --quiet
+BEHIND=$(git rev-list --count "HEAD..origin/$BRANCH")
+AHEAD=$(git rev-list --count "origin/$BRANCH..HEAD")
+[ "$BEHIND" -eq 0 ] || fail "Your branch is $BEHIND commit(s) behind origin/$BRANCH. Run: git pull --ff-only"
 
-# ── Frontend ─────────────────────────────────────────────────────────────────
-echo ""
-echo "[3/4] Building frontend image..."
-gcloud builds submit \
-  --config frontend/cloudbuild.yaml \
-  --substitutions TAG_NAME=$TAG,_VITE_API_URL=$BACKEND_URL \
-  --project $PROJECT_ID
+SHA=$(git rev-parse --short HEAD)
+echo
+echo "Release : $SHA on $BRANCH"
+echo "Service : $SERVICE"
+echo "Migrate : $MIGRATE"
+if [ "$AHEAD" -gt 0 ]; then
+  echo "Unpushed commits that will be pushed:"
+  git log --oneline "origin/$BRANCH..HEAD"
+fi
+[ "$MIGRATE" = false ] || echo "Migrations will change the PRODUCTION database. Have you taken a Neon restore point?"
 
-echo "[4/4] Deploying frontend to Cloud Run..."
-gcloud run deploy securitypro-frontend \
-  --image gcr.io/$PROJECT_ID/securitypro-frontend:$TAG \
-  --platform managed \
-  --region $REGION \
-  --allow-unauthenticated \
-  --port 80 \
-  --memory 512Mi \
-  --cpu 1 \
-  --max-instances 10 \
-  --project $PROJECT_ID
+if [ "$YES" = false ]; then
+  read -r -p "Deploy to PRODUCTION (Cloud Run, project elitagroup)? [y/N] " ANSWER
+  case "$ANSWER" in y|Y|yes|YES) ;; *) echo "Cancelled."; exit 1 ;; esac
+fi
 
-FRONTEND_URL=$(gcloud run services describe securitypro-frontend \
-  --platform managed --region $REGION --project $PROJECT_ID \
-  --format "value(status.url)")
-echo "    Frontend: $FRONTEND_URL"
+[ "$AHEAD" -eq 0 ] || git push origin "$BRANCH"
 
-echo ""
-echo "==> Deployment complete!"
-echo "    Frontend : $FRONTEND_URL"
-echo "    Backend  : $BACKEND_URL"
+gh workflow run "$WORKFLOW" --ref "$BRANCH" -f "service=$SERVICE" -f "run_migrations=$MIGRATE"
+
+FULL_SHA=$(git rev-parse HEAD)
+RUN_ID=""
+for _ in $(seq 1 12); do
+  sleep 5
+  RUN_ID=$(gh run list --workflow "$WORKFLOW" --branch "$BRANCH" --event workflow_dispatch --limit 5 \
+    --json databaseId,headSha --jq ".[] | select(.headSha==\"$FULL_SHA\") | .databaseId" | head -n1)
+  [ -z "$RUN_ID" ] || break
+done
+[ -n "$RUN_ID" ] || fail "Workflow started but its run was not found. Check the Actions tab on GitHub."
+
+URL=$(gh run view "$RUN_ID" --json url --jq '.url')
+echo "Pipeline started: $URL"
+echo "If the production environment has required reviewers, approve the run on GitHub."
+[ "$WATCH" = true ] || exit 0
+
+if gh run watch "$RUN_ID" --exit-status; then
+  echo "Deploy complete: $SHA is live."
+else
+  fail "Deploy FAILED. Open $URL for the logs. A failed live check rolls traffic back automatically; the database is never rolled back."
+fi

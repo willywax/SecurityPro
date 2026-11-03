@@ -14,10 +14,12 @@ Process evidence and gaps are in `docs/DEPLOYMENT.md` (partly Unverified). Claud
    a. **Backup/restore point** in Neon before migrating (Unverified: confirm how the team does this).
    b. **Migration**, run by the human against production BEFORE deploying the backend:
       `cd backend && venv/Scripts/alembic.exe upgrade head` (uses `backend/.env`). Expected head: output of `alembic heads`.
-   c. **Deploy**: `./deploy.sh` (tag = git short SHA, needs a committed HEAD) or `.\quick-update.ps1` (timestamp tag). Both read
-      `DATABASE_URL`, `JWT_SECRET_KEY`, `GCS_BUCKET_NAME`, `GCS_PROJECT_ID` from the shell and use `--set-env-vars`, which
-      REPLACES all env vars on the service (KI-40): check nothing else (e.g. `CORS_ORIGINS`, `MEDIA_CDN_BASE_URL`) is lost.
+   c. **Deploy** (one command, run by the human): `.\deploy.ps1` or `./deploy.sh`. It pushes `emergent` and runs the GitHub
+      Actions pipeline (CI gate, Cloud Build, migration gate, smoke-tested release, auto-rollback). Add `-RunMigrations` /
+      `--migrate` only when the release contains a migration (after the Neon restore point), `-Service frontend` for a
+      frontend-only release. The pipeline deploys the image only and keeps the service's env vars (KI-40 fixed). It has never
+      run yet (KI-48): suggest a frontend-only first run. See `docs/DEPLOYMENT.md`.
    d. **Smoke test**: `/api/health`, login, employee list, one contract view, one asset overview, as `admin` and `zone_manager`.
-   e. **Rollback**: shift traffic back to the previous Cloud Run revision of `securitypro-backend` / `securitypro-frontend`
-      (`gcloud run services update-traffic ... --to-revisions=<previous>=100`, Unverified). The DB is not rolled back.
+   e. **Rollback**: automatic if the live check fails; otherwise shift traffic back to the previous Cloud Run revision (name
+      in the run summary) or revert and redeploy. The DB is not rolled back.
 4. After the human confirms the release, update `docs/DEPLOYMENT.md` and `docs/DATABASE.md` (current head, applied note).

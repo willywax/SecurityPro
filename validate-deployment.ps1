@@ -1,54 +1,54 @@
-# Validation script for SecurityPro GCP deployment
+# Read-only deployment preflight. Exit code 0 = ready to run .\deploy.ps1, 1 = fix the listed problems.
+# Does NOT call gcloud and does NOT read backend/.env or any key file.
+# Checks: GitHub CLI + login, pipeline files, GitHub secrets exist (names only), branch, clean tracked tree.
 
-Write-Host "Validating SecurityPro deployment setup..." -ForegroundColor Green
+$ErrorActionPreference = 'Continue'
+Set-Location $PSScriptRoot
+$Branch = 'emergent'
+$failed = $false
 
-# Check if gcloud is installed
-try {
-    $gcloudVersion = gcloud --version 2>$null
-    Write-Host "✓ gcloud CLI is installed" -ForegroundColor Green
-} catch {
-    Write-Host "✗ gcloud CLI is not installed. Please install Google Cloud SDK." -ForegroundColor Red
-    exit 1
-}
+function Pass($m) { Write-Host "  ok   $m" -ForegroundColor Green }
+function Bad($m)  { Write-Host "  FAIL $m" -ForegroundColor Red; $script:failed = $true }
 
-# Check if authenticated
-try {
-    $account = gcloud auth list --filter=status:ACTIVE --format="value(account)" 2>$null
-    if ($account) {
-        Write-Host "✓ Authenticated with GCP as: $account" -ForegroundColor Green
-    } else {
-        Write-Host "✗ Not authenticated with GCP. Run 'gcloud auth login'" -ForegroundColor Red
-        exit 1
-    }
-} catch {
-    Write-Host "✗ Authentication check failed. Run 'gcloud auth login'" -ForegroundColor Red
-    exit 1
-}
+Write-Host 'Deployment preflight' -ForegroundColor Cyan
 
-# Check if required files exist
-$requiredFiles = @(
-    "backend/Dockerfile",
-    "backend/requirements-prod.txt",
-    "backend/cloudbuild.yaml",
-    "frontend/Dockerfile",
-    "frontend/cloudbuild.yaml",
-    "backend/.env"
-)
-
-foreach ($file in $requiredFiles) {
-    if (Test-Path $file) {
-        Write-Host "✓ $file exists" -ForegroundColor Green
-    } else {
-        Write-Host "✗ $file is missing" -ForegroundColor Red
-    }
-}
-
-# Check GCS key file
-if (Test-Path "backend/gcs-key.json") {
-    Write-Host "✓ GCS service account key exists" -ForegroundColor Green
+# GitHub CLI
+if (Get-Command gh -ErrorAction SilentlyContinue) {
+    Pass 'GitHub CLI (gh) installed'
+    gh auth status *> $null
+    if ($LASTEXITCODE -eq 0) { Pass 'gh is logged in' } else { Bad "gh is not logged in (run 'gh auth login')" }
 } else {
-    Write-Host "✗ GCS service account key (backend/gcs-key.json) is missing" -ForegroundColor Red
-    Write-Host "  Create a service account and download the JSON key file" -ForegroundColor Yellow
+    Bad 'GitHub CLI (gh) is not installed (https://cli.github.com)'
 }
 
-Write-Host "`nValidation complete. Fix any issues before deploying." -ForegroundColor Green
+# Pipeline files
+foreach ($file in @('.github/workflows/deploy.yml', '.github/workflows/ci.yml', '.github/actions/cloudrun-release/action.yml',
+                    'backend/Dockerfile', 'backend/cloudbuild.yaml', 'frontend/Dockerfile', 'frontend/cloudbuild.yaml', '.gcloudignore')) {
+    if (Test-Path $file) { Pass $file } else { Bad "$file is missing" }
+}
+
+# Branch and tree
+$current = (git rev-parse --abbrev-ref HEAD).Trim()
+if ($current -eq $Branch) { Pass "on branch $Branch" } else { Bad "on branch '$current'; deploys run from '$Branch'" }
+$dirty = git status --porcelain --untracked-files=no
+if (-not $dirty) { Pass 'no uncommitted changes to tracked files' } else { Bad 'uncommitted changes (commit or stash them; the pipeline builds the pushed commit)' }
+
+# GitHub secrets (names only; values are never shown)
+if ((Get-Command gh -ErrorAction SilentlyContinue) -and $LASTEXITCODE -eq 0) {
+    $repoSecrets = gh secret list --json name --jq '.[].name' 2>$null
+    foreach ($name in @('GCP_WORKLOAD_IDENTITY_PROVIDER', 'GCP_DEPLOY_SERVICE_ACCOUNT')) {
+        if ($repoSecrets -contains $name) { Pass "repository secret $name" } else { Bad "repository secret $name is missing (docs/DEPLOYMENT.md, one-time setup)" }
+    }
+    $envSecrets = gh secret list --env production --json name --jq '.[].name' 2>$null
+    if ($LASTEXITCODE -ne 0) {
+        Bad "GitHub environment 'production' not found (docs/DEPLOYMENT.md, one-time setup)"
+    } elseif (($envSecrets -contains 'DATABASE_URL') -or ($repoSecrets -contains 'DATABASE_URL')) {
+        Pass 'secret DATABASE_URL (used only by the migration gate)'
+    } else {
+        Bad "secret DATABASE_URL is missing from the 'production' environment"
+    }
+}
+
+if ($failed) { Write-Host 'Preflight FAILED.' -ForegroundColor Red; exit 1 }
+Write-Host 'Preflight passed.' -ForegroundColor Green
+exit 0

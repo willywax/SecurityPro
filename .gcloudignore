@@ -1,0 +1,28 @@
+# Files excluded from `gcloud builds submit` uploads (this file replaces gcloud's .gitignore-based default).
+# Dockerfiles and cloudbuild.yaml files in backend/ and frontend/ MUST stay uploadable.
+.git
+.github/
+.claude/
+.emergent/
+docs/
+memory/
+test_reports/
+tests/
+**/node_modules/
+**/venv/
+**/.venv/
+**/__pycache__/
+**/*.pyc
+**/.pytest_cache/
+**/dist/
+**/uploads/
+
+# Secrets and local environment: never upload
+**/.env
+**/.env.*
+**/*.key
+**/gcs-key.json
+**/*credentials*.json
+**/*token.json*
+**/*.sql
+**/*.dump

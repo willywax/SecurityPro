@@ -1,0 +1,135 @@
+name: Release a Cloud Run revision
+description: >-
+  Deploys an image to an EXISTING Cloud Run service without changing its configuration (env vars, secrets, scaling),
+  tests the new revision before it receives traffic, promotes it, tests the live URL and rolls traffic back to the
+  previous revision if the live check fails. Requires gcloud to be authenticated and jq (both present on ubuntu runners
+  after google-github-actions/setup-gcloud).
+
+inputs:
+  service:
+    description: Cloud Run service name
+    required: true
+  image:
+    description: Full image reference to deploy
+    required: true
+  project_id:
+    required: true
+  region:
+    required: true
+  health_path:
+    description: Path requested for the smoke test (e.g. /api/health or /)
+    required: true
+  expect:
+    description: Text the smoke-test response must contain
+    required: true
+
+runs:
+  using: composite
+  steps:
+    - name: Record the revision currently serving traffic
+      id: prev
+      shell: bash
+      env:
+        SERVICE: ${{ inputs.service }}
+        PROJECT_ID: ${{ inputs.project_id }}
+        REGION: ${{ inputs.region }}
+      run: |
+        set -euo pipefail
+        if ! JSON=$(gcloud run services describe "$SERVICE" --region "$REGION" --project "$PROJECT_ID" --format=json); then
+          echo "::error::Cloud Run service $SERVICE not found. Creating a service is a one-time manual bootstrap (docs/DEPLOYMENT.md)."
+          exit 1
+        fi
+        PREV=$(jq -r '[.status.traffic[]? | select(.percent == 100)][0].revisionName // empty' <<<"$JSON")
+        [ -n "$PREV" ] || PREV=$(jq -r '.status.latestReadyRevisionName // empty' <<<"$JSON")
+        [ -n "$PREV" ] || { echo "::error::Could not determine the serving revision of $SERVICE"; exit 1; }
+        echo "prev=$PREV" >> "$GITHUB_OUTPUT"
+        echo "Serving revision before deploy: $PREV"
+
+    - name: Deploy new revision with no traffic (tag candidate)
+      id: deploy
+      shell: bash
+      env:
+        SERVICE: ${{ inputs.service }}
+        IMAGE: ${{ inputs.image }}
+        PROJECT_ID: ${{ inputs.project_id }}
+        REGION: ${{ inputs.region }}
+      run: |
+        set -euo pipefail
+        # Only the image changes. No --set-env-vars / --set-secrets / scaling flags, so the service keeps its
+        # existing configuration (this is what fixes KI-40).
+        gcloud run deploy "$SERVICE" \
+          --image "$IMAGE" \
+          --region "$REGION" --project "$PROJECT_ID" \
+          --no-traffic --tag candidate --quiet
+
+    - name: Smoke test the candidate revision (no user traffic yet)
+      id: candidate
+      shell: bash
+      env:
+        SERVICE: ${{ inputs.service }}
+        PROJECT_ID: ${{ inputs.project_id }}
+        REGION: ${{ inputs.region }}
+        HEALTH_PATH: ${{ inputs.health_path }}
+        EXPECT: ${{ inputs.expect }}
+      run: |
+        set -euo pipefail
+        URL=$(gcloud run services describe "$SERVICE" --region "$REGION" --project "$PROJECT_ID" --format=json \
+          | jq -r '.status.traffic[]? | select(.tag == "candidate") | .url // empty' | head -n1)
+        [ -n "$URL" ] || { echo "::error::No URL for the candidate revision"; exit 1; }
+        echo "Candidate: $URL$HEALTH_PATH"
+        curl -fsS --retry 8 --retry-delay 5 --retry-all-errors --max-time 30 "$URL$HEALTH_PATH" -o "$RUNNER_TEMP/smoke.out"
+        grep -q -- "$EXPECT" "$RUNNER_TEMP/smoke.out" || { echo "::error::Candidate response does not contain expected text"; exit 1; }
+
+    - name: Promote candidate to 100% traffic
+      id: promote
+      shell: bash
+      env:
+        SERVICE: ${{ inputs.service }}
+        PROJECT_ID: ${{ inputs.project_id }}
+        REGION: ${{ inputs.region }}
+      run: |
+        set -euo pipefail
+        gcloud run services update-traffic "$SERVICE" --to-latest --region "$REGION" --project "$PROJECT_ID" --quiet
+
+    - name: Smoke test the live service
+      id: live
+      shell: bash
+      env:
+        SERVICE: ${{ inputs.service }}
+        PROJECT_ID: ${{ inputs.project_id }}
+        REGION: ${{ inputs.region }}
+        HEALTH_PATH: ${{ inputs.health_path }}
+        EXPECT: ${{ inputs.expect }}
+      run: |
+        set -euo pipefail
+        URL=$(gcloud run services describe "$SERVICE" --region "$REGION" --project "$PROJECT_ID" --format='value(status.url)')
+        echo "Live: $URL$HEALTH_PATH"
+        curl -fsS --retry 6 --retry-delay 5 --retry-all-errors --max-time 30 "$URL$HEALTH_PATH" -o "$RUNNER_TEMP/smoke.out"
+        grep -q -- "$EXPECT" "$RUNNER_TEMP/smoke.out" || { echo "::error::Live response does not contain expected text"; exit 1; }
+        echo "### $SERVICE released" >> "$GITHUB_STEP_SUMMARY"
+        echo "- image: \`${{ inputs.image }}\`" >> "$GITHUB_STEP_SUMMARY"
+        echo "- url: $URL" >> "$GITHUB_STEP_SUMMARY"
+        echo "- previous revision (rollback target): \`${{ steps.prev.outputs.prev }}\`" >> "$GITHUB_STEP_SUMMARY"
+
+    - name: Roll traffic back to the previous revision
+      if: failure() && steps.promote.outcome == 'success'
+      shell: bash
+      env:
+        SERVICE: ${{ inputs.service }}
+        PROJECT_ID: ${{ inputs.project_id }}
+        REGION: ${{ inputs.region }}
+        PREV: ${{ steps.prev.outputs.prev }}
+      run: |
+        gcloud run services update-traffic "$SERVICE" --to-revisions="$PREV=100" --region "$REGION" --project "$PROJECT_ID" --quiet
+        echo "::error::$SERVICE failed its live check and was rolled back to $PREV. The database is NOT rolled back."
+        echo "### $SERVICE ROLLED BACK to \`$PREV\`" >> "$GITHUB_STEP_SUMMARY"
+
+    - name: Remove the candidate tag
+      if: always() && steps.deploy.outcome == 'success'
+      shell: bash
+      env:
+        SERVICE: ${{ inputs.service }}
+        PROJECT_ID: ${{ inputs.project_id }}
+        REGION: ${{ inputs.region }}
+      run: |
+        gcloud run services update-traffic "$SERVICE" --remove-tags candidate --region "$REGION" --project "$PROJECT_ID" --quiet || true

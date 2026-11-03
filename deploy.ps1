@@ -1,129 +1,88 @@
-# PowerShell script to deploy/update SecurityPro to Google Cloud Run
+# SecurityPro: ONE-COMMAND DEPLOY.
+#
+# Pushes your commits to GitHub and starts the "Deploy to Cloud Run" pipeline (.github/workflows/deploy.yml), then
+# follows it to the end. The pipeline does the real work (CI gate, build, migration gate, smoke-tested release,
+# automatic rollback). This script never calls gcloud and needs no production secrets on your machine.
+#
+#   .\deploy.ps1                      # release frontend + backend
+#   .\deploy.ps1 -Service frontend    # frontend only
+#   .\deploy.ps1 -RunMigrations       # also run `alembic upgrade head` on production (take a Neon restore point first)
+#   .\deploy.ps1 -Yes                 # no confirmation prompts
+#   .\deploy.ps1 -NoWatch             # start the pipeline and return
+#
+# Docs: docs/DEPLOYMENT.md
 
 param(
-    [string]$Service = "both",  # "backend", "frontend", or "both"
-    [switch]$SkipBuild,         # Skip building if you want to deploy existing images
-    [switch]$NoVersionBump      # Don't increment version numbers
+    [ValidateSet('both', 'frontend', 'backend')][string]$Service = 'both',
+    [switch]$RunMigrations,
+    [switch]$Yes,
+    [switch]$NoWatch
 )
 
-# Set your GCP project ID and region
-$PROJECT_ID = "elitagroup"  # <-- YOUR GCP PROJECT ID
-$REGION = "us-central1"
+$ErrorActionPreference = 'Stop'
+Set-Location $PSScriptRoot
+$Branch = 'emergent'
+$Workflow = 'deploy.yml'
 
-# Version management
-$BACKEND_VERSION = "v1"
-$FRONTEND_VERSION = "v5"
-
-if (-not $NoVersionBump) {
-    # Auto-increment versions for updates
-    $timestamp = Get-Date -Format "yyMMddHHmm"
-    $BACKEND_VERSION = "v$timestamp"
-    $FRONTEND_VERSION = "v$timestamp"
+function Fail($message) { Write-Host "x $message" -ForegroundColor Red; exit 1 }
+function Confirm-Step($question) {
+    if ($Yes) { return }
+    $answer = Read-Host "$question [y/N]"
+    if ($answer -notmatch '^(y|yes)$') { Write-Host 'Cancelled.'; exit 1 }
 }
 
-Write-Host "Updating SecurityPro on Google Cloud Run..." -ForegroundColor Green
-Write-Host "Project: $PROJECT_ID, Region: $REGION" -ForegroundColor Cyan
-Write-Host "Deploying: $Service" -ForegroundColor Cyan
+# 1. Preflight (read-only): gh installed + logged in, secrets present, branch, clean tree.
+& "$PSScriptRoot\validate-deployment.ps1"
+if ($LASTEXITCODE -ne 0) { Fail 'Preflight failed. Fix the items above, then run deploy again.' }
 
-# Function to check if service exists
-function Test-CloudRunService {
-    param([string]$ServiceName)
-    try {
-        $result = gcloud run services describe $ServiceName --platform managed --region $REGION --project $PROJECT_ID 2>$null
-        return $true
-    } catch {
-        return $false
-    }
+# 2. Is everything pushed? Push your commits (never force).
+git fetch origin $Branch --quiet
+if ($LASTEXITCODE -ne 0) { Fail 'git fetch failed.' }
+$behind = [int](git rev-list --count "HEAD..origin/$Branch")
+$ahead = [int](git rev-list --count "origin/$Branch..HEAD")
+if ($behind -gt 0) { Fail "Your branch is $behind commit(s) behind origin/$Branch. Run 'git pull --ff-only' first." }
+
+$sha = (git rev-parse --short HEAD).Trim()
+Write-Host ''
+Write-Host "Release  : $sha on $Branch" -ForegroundColor Cyan
+Write-Host "Service  : $Service" -ForegroundColor Cyan
+Write-Host "Migrate  : $($RunMigrations.IsPresent)" -ForegroundColor Cyan
+if ($ahead -gt 0) {
+    Write-Host "Unpushed commits that will be pushed:" -ForegroundColor Yellow
+    git log --oneline "origin/$Branch..HEAD"
+}
+if ($RunMigrations) {
+    Write-Host 'Migrations will change the PRODUCTION database. Have you taken a Neon restore point?' -ForegroundColor Yellow
+}
+Confirm-Step 'Deploy to PRODUCTION (Cloud Run, project elitagroup)?'
+
+if ($ahead -gt 0) {
+    git push origin $Branch
+    if ($LASTEXITCODE -ne 0) { Fail 'git push failed.' }
 }
 
-# Deploy backend
-if ($Service -eq "both" -or $Service -eq "backend") {
-    Write-Host "`n=== Deploying Backend ===" -ForegroundColor Yellow
+# 3. Start the pipeline for exactly this commit.
+$migrate = $RunMigrations.IsPresent.ToString().ToLower()
+gh workflow run $Workflow --ref $Branch -f "service=$Service" -f "run_migrations=$migrate"
+if ($LASTEXITCODE -ne 0) { Fail 'Could not start the deploy workflow.' }
 
-    if (-not $SkipBuild) {
-        Write-Host "Building backend image..." -ForegroundColor Yellow
-        gcloud builds submit --config backend/cloudbuild.yaml --substitutions TAG_NAME=$BACKEND_VERSION --project $PROJECT_ID
-
-        if ($LASTEXITCODE -ne 0) {
-            Write-Host "Backend build failed!" -ForegroundColor Red
-            exit 1
-        }
-    }
-
-    Write-Host "Deploying backend to Cloud Run..." -ForegroundColor Yellow
-
-    $deployCmd = "gcloud run deploy securitypro-backend " +
-        "--image gcr.io/$PROJECT_ID/securitypro-backend:$BACKEND_VERSION " +
-        "--platform managed " +
-        "--region $REGION " +
-        "--allow-unauthenticated " +
-        "--port 8080 " +
-        "--memory 1Gi " +
-        "--cpu 1 " +
-        "--max-instances 10 " +
-        "--set-env-vars `"DATABASE_URL=$env:DATABASE_URL,JWT_SECRET_KEY=$env:JWT_SECRET_KEY,GCS_BUCKET_NAME=$env:GCS_BUCKET_NAME,GCS_PROJECT_ID=$env:GCS_PROJECT_ID`" " +
-        "--set-secrets `"GOOGLE_APPLICATION_CREDENTIALS=gcs-key:latest`" " +
-        "--project $PROJECT_ID"
-
-    Invoke-Expression $deployCmd
-
-    if ($LASTEXITCODE -ne 0) {
-        Write-Host "Backend deployment failed!" -ForegroundColor Red
-        exit 1
-    }
-
-    # Get backend URL
-    $BACKEND_URL = gcloud run services describe securitypro-backend --platform managed --region $REGION --project $PROJECT_ID --format "value(status.url)"
-    Write-Host "Backend updated at: $BACKEND_URL" -ForegroundColor Green
+# 4. Find the run that was just created for this commit.
+$fullSha = (git rev-parse HEAD).Trim()
+$runId = $null
+for ($i = 0; $i -lt 12 -and -not $runId; $i++) {
+    Start-Sleep -Seconds 5
+    $runId = gh run list --workflow $Workflow --branch $Branch --event workflow_dispatch --limit 5 `
+        --json databaseId,headSha --jq ".[] | select(.headSha==`"$fullSha`") | .databaseId" | Select-Object -First 1
 }
+if (-not $runId) { Fail 'Workflow started but its run was not found. Check the Actions tab on GitHub.' }
 
-# Deploy frontend
-if ($Service -eq "both" -or $Service -eq "frontend") {
-    Write-Host "`n=== Deploying Frontend ===" -ForegroundColor Yellow
+$url = gh run view $runId --json url --jq '.url'
+Write-Host "Pipeline started: $url" -ForegroundColor Green
+Write-Host 'If the production environment has required reviewers, approve the run on GitHub.' -ForegroundColor Yellow
+if ($NoWatch) { exit 0 }
 
-    # Get backend URL (either from previous deployment or existing service)
-    if (-not $BACKEND_URL) {
-        $BACKEND_URL = gcloud run services describe securitypro-backend --platform managed --region $REGION --project $PROJECT_ID --format "value(status.url)"
-        Write-Host "Using existing backend URL: $BACKEND_URL" -ForegroundColor Cyan
-    }
-
-    if (-not $SkipBuild) {
-        Write-Host "Building frontend image..." -ForegroundColor Yellow
-        gcloud builds submit --config frontend/cloudbuild.yaml `
-            --substitutions _VITE_API_URL=$BACKEND_URL,TAG_NAME=$FRONTEND_VERSION `
-            --project $PROJECT_ID
-
-        if ($LASTEXITCODE -ne 0) {
-            Write-Host "Frontend build failed!" -ForegroundColor Red
-            exit 1
-        }
-    }
-
-    Write-Host "Deploying frontend to Cloud Run..." -ForegroundColor Yellow
-
-    $deployCmd = "gcloud run deploy securitypro-frontend " +
-        "--image gcr.io/$PROJECT_ID/securitypro-frontend:$FRONTEND_VERSION " +
-        "--platform managed " +
-        "--region $REGION " +
-        "--allow-unauthenticated " +
-        "--port 80 " +
-        "--memory 512Mi " +
-        "--cpu 1 " +
-        "--max-instances 10 " +
-        "--project $PROJECT_ID"
-
-    Invoke-Expression $deployCmd
-
-    if ($LASTEXITCODE -ne 0) {
-        Write-Host "Frontend deployment failed!" -ForegroundColor Red
-        exit 1
-    }
-
-    # Get frontend URL
-    $FRONTEND_URL = gcloud run services describe securitypro-frontend --platform managed --region $REGION --project $PROJECT_ID --format "value(status.url)"
-    Write-Host "Frontend updated at: $FRONTEND_URL" -ForegroundColor Green
+gh run watch $runId --exit-status
+if ($LASTEXITCODE -ne 0) {
+    Fail "Deploy FAILED. Open $url for the logs. A failed live check rolls traffic back automatically; the database is never rolled back."
 }
-
-Write-Host "`n✅ Deployment complete!" -ForegroundColor Green
-Write-Host "Backend: $BACKEND_URL" -ForegroundColor Cyan
-Write-Host "Frontend: $FRONTEND_URL" -ForegroundColor Cyan
+Write-Host "Deploy complete: $sha is live." -ForegroundColor Green
