@@ -19,6 +19,9 @@ status: derived from repo files and git history; nothing here was executed (no g
   default branch `emergent`, targeted different service names (`securitypro-api`/`securitypro-web`) and port 8000. It is now
   `workflow_dispatch` only so a push cannot deploy to the wrong services. Delete it once confirmed unused.
 - `.github/workflows/ci.yml` (new, Unverified until it runs on GitHub) runs offline tests, migration chain and frontend build on PRs.
+  Its steps were verified locally with the existing dev venv (single head, chain from scratch, downgrade/upgrade, 22 offline tests,
+  `npm run build`). NOT verified: a clean `pip install -r requirements-prod.txt` (a fresh Python 3.13 venv did not finish
+  resolving in ~8 minutes, so CI may be slow or need pinned versions; CI uses Python 3.11).
 
 ## Release steps (use `/release`; Claude prepares, the human executes)
 1. On `emergent`, clean tree, `/ship-check` PASS. `deploy.sh` tags images with the git short SHA, so commit first.
