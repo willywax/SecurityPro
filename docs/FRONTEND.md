@@ -124,7 +124,18 @@ Query key conventions (not centralized — keys are inline arrays):
 
 ### URL state — `useFilterState`
 List-page filters and page number live in the URL query string (see Key Hooks). Pages define a
-`FILTER_DEFAULTS` object; values are always strings (`page: '1'`, `status: 'all'`).
+`FILTER_DEFAULTS` object; values are always strings (`page: '1'`, `status: 'all'`). Filters and page survive
+opening a record and pressing Back, and a refresh. URL values are only requests: the backend still applies
+org/zone/site scoping.
+
+URL-persisted list pages: EmployeeList (main list + Former Employees panel), ClientList, SiteList, InventoryList,
+IssuancesPage, WriteOffRegister, PayrollList, InvoiceList, ZoneList, RegionList, DailyLogsPage, AllocationsPage,
+EventsPage (`page`, `site_id`), UsersPage (`search`, `role`, `status`). Not list filters: GuardKitPage's add-modal
+search, EmployeeReportPage (report builder).
+
+EmployeeList Former Employees panel (admin/director/hr only; the panel is not rendered for other roles, so
+`section=former` has no effect for them): `section=former` opens it; its filters are `f_search`, `f_reason`,
+`f_zone`, `f_from`, `f_to` and its own page `f_page` (the main list keeps `page`).
 
 ### Local state
 Everything else (forms, modals, edit mode, validation errors) is `useState` inside the page component.
@@ -169,7 +180,7 @@ No global store. `sessionStorage` is used once (`contractExpiryDismissed` banner
 
 | Hook | File | What it does |
 |---|---|---|
-| `useFilterState(defaults)` | `hooks/useFilterState.js` | Reads/writes filter values in the URL via `useSearchParams` (`replace: true`, so filter changes don't create history entries). Returns `{filters, setFilter(key, value), setFilters(updates), clearFilters(), hasActiveFilters}`. Values equal to the default, `''`, `null` or `undefined` are removed from the URL. Only keys present in `defaults` are read. Used by 11 list pages. |
+| `useFilterState(defaults, {pageKey='page'})` | `hooks/useFilterState.js` | Reads/writes filter values in the URL via `useSearchParams` (`replace: true`, so filter changes don't create history entries). Returns `{filters, setFilter(key, value), setFilters(updates), clearFilters(), hasActiveFilters}`. Values equal to the default, `''`, `null` or `undefined` are removed from the URL. Only keys present in `defaults` are read. If `defaults` has `pageKey`, an invalid value (`abc`, `0`, `-1`) is read as the default, and changing any other key resets the page unless the same call sets it. `clearFilters` removes only this hook's keys (several instances can share one URL). `hasActiveFilters` ignores the page key. Values are strings; there are no multi-select list filters yet (use comma-separated if one is added). Used by every list page (see "URL-persisted list pages"). |
 | `useZoneScope()` | `hooks/useZoneScope.js` | `{isZoneScoped: role === 'zone_manager', isFullAccess: role in {admin, director, hr}}` — mirrors backend `ALL_ACCESS_ROLES`. Used by DailyLogsPage and EmployeeReportPage to hide zone filters. |
 | `useSubmit(fn, {onSuccess, onError})` | `hooks/useSubmit.js` | Loading-state wrapper for async submits with double-submit guard. **Currently unused** (pages use `useMutation`). |
 | `useAuth()` | `context/AuthContext.js` | Auth state/actions (see above). |

@@ -116,15 +116,21 @@ const DEPARTURE_BADGES = {
   other: ['Other', 'bg-slate-100 text-slate-600 border-slate-200'],
 };
 
-const FORMER_DEFAULTS = { search: '', reason: 'all', zone: 'all', from: '', to: '' };
+// URL state for the "Former Employees" panel. `section=former` means the panel is open (default `active`).
+// The panel has its own pagination (`f_page`) because it is shown together with the main list (`page`).
+const FORMER_DEFAULTS = { section: 'active', f_search: '', f_reason: 'all', f_zone: 'all', f_from: '', f_to: '', f_page: '1' };
+const FORMER_FILTER_KEYS = ['f_search', 'f_reason', 'f_zone', 'f_from', 'f_to'];
 
 const FormerEmployeesSection = ({ zones, formerTotal }) => {
   const navigate = useNavigate();
   const queryClient = useQueryClient();
-  const [open, setOpen] = useState(false);
-  const [f, setF] = useState(FORMER_DEFAULTS);
-  const [debouncedSearch, setDebouncedSearch] = useState('');
-  const [page, setPage] = useState(1);
+  // Only rendered for FORMER_ROLES (see EmployeeList), so section=former is ignored for every other role.
+  const { filters: ff, setFilters: setFF } = useFilterState(FORMER_DEFAULTS, { pageKey: 'f_page' });
+  const open = ff.section === 'former';
+  const f = { search: ff.f_search, reason: ff.f_reason, zone: ff.f_zone, from: ff.f_from, to: ff.f_to };
+  const formerFiltersActive = FORMER_FILTER_KEYS.some((key) => ff[key] !== FORMER_DEFAULTS[key]);
+  const [debouncedSearch, setDebouncedSearch] = useState(ff.f_search);
+  const page = Number(ff.f_page);
   const [rehireTarget, setRehireTarget] = useState(null);
   const [rehireForm, setRehireForm] = useState({ rehire_date: '', notes: '' });
   const pageSize = 10;
@@ -134,7 +140,10 @@ const FormerEmployeesSection = ({ zones, formerTotal }) => {
     return () => window.clearTimeout(t);
   }, [f.search]);
 
-  const update = (patch) => { setF((prev) => ({ ...prev, ...patch })); setPage(1); };
+  // Any filter change resets f_page (handled by useFilterState).
+  const update = (patch) => setFF(Object.fromEntries(Object.entries(patch).map(([key, value]) => [`f_${key}`, value])));
+  const setPage = (next) => setFF({ f_page: String(next) });
+  const clearFormerFilters = () => setFF(Object.fromEntries(FORMER_FILTER_KEYS.map((key) => [key, ''])));
 
   const { data, isLoading, isError, error } = useQuery({
     queryKey: ['employees', 'former', { page, search: debouncedSearch, reason: f.reason, zone: f.zone, from: f.from, to: f.to }],
@@ -168,7 +177,7 @@ const FormerEmployeesSection = ({ zones, formerTotal }) => {
     <div className="border border-slate-200 rounded-lg bg-white" data-testid="former-employees-section">
       <button
         type="button"
-        onClick={() => setOpen((v) => !v)}
+        onClick={() => setFF({ section: open ? 'active' : 'former' })}
         className="w-full flex items-center justify-between px-4 py-3 text-left"
         data-testid="toggle-former-employees"
         aria-expanded={open}
@@ -213,6 +222,11 @@ const FormerEmployeesSection = ({ zones, formerTotal }) => {
               <span className="text-slate-400 text-sm">to</span>
               <Input type="date" value={f.to} onChange={(e) => update({ to: e.target.value })} className="w-[150px]" aria-label="Left to" />
             </div>
+            {formerFiltersActive && (
+              <Button variant="ghost" onClick={clearFormerFilters} className="text-gray-500">
+                Clear Filters
+              </Button>
+            )}
           </div>
 
           {isLoading ? (

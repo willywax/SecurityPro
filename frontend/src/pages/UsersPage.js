@@ -14,6 +14,7 @@ import { Label } from '@/components/ui/label';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import { useAuth } from '@/context/AuthContext';
+import { useFilterState } from '@/hooks/useFilterState';
 import EmployeeAutocomplete from '@/components/EmployeeAutocomplete';
 import employeeService from '@/services/employeeService';
 import userService from '@/services/userService';
@@ -31,6 +32,8 @@ const emptyForm = {
   is_active: 'active',
 };
 
+const USER_FILTER_DEFAULTS = { search: '', role: 'all', status: 'all' };
+
 const statusBadgeClass = {
   active: 'bg-emerald-100 text-emerald-700 border-emerald-200',
   inactive: 'bg-slate-100 text-slate-700 border-slate-200',
@@ -39,9 +42,13 @@ const statusBadgeClass = {
 const UsersPage = () => {
   const { user } = useAuth();
   const queryClient = useQueryClient();
-  const [search, setSearch] = useState('');
-  const [roleFilter, setRoleFilter] = useState('all');
-  const [statusFilter, setStatusFilter] = useState('all');
+  const { filters, setFilter, clearFilters, hasActiveFilters } = useFilterState(USER_FILTER_DEFAULTS);
+  const search = filters.search;
+  const roleFilter = filters.role;
+  const statusFilter = filters.status;
+  const setSearch = (value) => setFilter('search', value);
+  const setRoleFilter = (value) => setFilter('role', value);
+  const setStatusFilter = (value) => setFilter('status', value);
   const [dialogOpen, setDialogOpen] = useState(false);
   const [editingUser, setEditingUser] = useState(null);
   const [form, setForm] = useState(emptyForm);
@@ -280,6 +287,11 @@ const UsersPage = () => {
           </Select>
         </div>
       </div>
+      {hasActiveFilters && (
+        <Button variant="ghost" onClick={clearFilters} className="text-gray-500">
+          Clear Filters
+        </Button>
+      )}
 
       <Card className="border-slate-200">
         <CardHeader className="pb-3">

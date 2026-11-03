@@ -14,14 +14,15 @@ import { formatApiError } from '@/utils/errors';
 export default function EventsPage() {
   const [params] = useSearchParams();
   const queryClient = useQueryClient();
-  const { filters, setFilter } = useFilterState({ page: '1' });
-  const page = Math.max(1, Number(filters.page) || 1);
+  const { filters, setFilter } = useFilterState({ site_id: '', page: '1' });
+  const page = Number(filters.page);
+  const siteFilter = filters.site_id;
   const setPage = (update) => setFilter('page', String(update(page)));
   const [form, setForm] = useState({ site_id: params.get('site_id') || '', title: '', description: '',
     event_date: new Intl.DateTimeFormat('en-CA', { timeZone: 'Africa/Dar_es_Salaam' }).format(new Date()) });
   const sites = useQuery({ queryKey: ['sites', 'event-options'], queryFn: () => siteService.getOptions() });
-  const events = useQuery({ queryKey: ['events', { page, site_id: params.get('site_id') }],
-    queryFn: () => eventService.getAll({ page, page_size: 25, site_id: params.get('site_id') || undefined }) });
+  const events = useQuery({ queryKey: ['events', { page, site_id: siteFilter }],
+    queryFn: () => eventService.getAll({ page, page_size: 25, site_id: siteFilter || undefined }) });
   const save = useMutation({
     mutationFn: () => eventService.create(form), retry: false,
     onSuccess: () => {
