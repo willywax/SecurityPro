@@ -31,7 +31,8 @@ def main():
         cmd = ti.get("command", "")
         risky = re.search(
             r"alembic(\.exe)?\s+(upgrade|downgrade|stamp)\b|\buvicorn\b|\bpytest\b"
-            r"|full_reset_db|seed\.py|backup_db|create_enums|create_zones_tables|check_user",
+            r"|python\S*\s+(\S*[/\\])?(full_reset_db|seed|backup_db|create_enums|create_zones_tables|check_user"
+            r"|check_enums|check_zones_tables|verify_zones|test_regions|test_simple_regions)\.py\b",
             cmd,
         )
         if risky and not re.search(r"DATABASE_URL=\S*@(localhost|127\.0\.0\.1)[:/]", cmd):

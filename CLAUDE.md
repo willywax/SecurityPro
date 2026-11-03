@@ -48,7 +48,8 @@ docker compose -f docker-compose.test.yml down             # wipe the test DB
 - Edit an existing Alembic migration (a hook blocks it). Write a new one; `docs/DATA_MODEL.md` has the rules.
 - Hard-delete records with history; prefer status changes (KI-11).
 - Store signed/public URLs in the DB (store GCS paths). Copy helpers that look up by id without `org_id` (KI-28).
-- Print, commit or write secrets, `.env` contents, real employee data, or DB dumps.
+- Print, commit or write secrets, `.env` contents, real employee data, or DB dumps. `backend/backup_db.py` contains a
+  hard-coded production credential (KI-46): never run it, quote it, or copy its URL anywhere.
 - Fix a bug you were not asked to fix: log it in `docs/KNOWN_ISSUES.md` instead.
 
 ## Definition of done
