@@ -1,7 +1,53 @@
 {
   "permissions": {
     "allow": [
-      "Bash(python -c ' *)"
+      "Bash(python -c ' *)",
+      "Bash(git status*)",
+      "Bash(git diff*)",
+      "Bash(git log*)",
+      "Bash(git show*)",
+      "Bash(git branch*)",
+      "Bash(docker compose -f docker-compose.test.yml *)",
+      "Bash(export DATABASE_URL=*)",
+      "Bash(venv/Scripts/alembic.exe *)",
+      "Bash(venv/Scripts/python.exe -m pytest*)",
+      "Bash(venv/Scripts/python.exe -m uvicorn*)",
+      "Bash(npm run build*)",
+      "Bash(npm run dev*)"
+    ],
+    "deny": [
+      "Read(./backend/.env)",
+      "Read(./backend/.env.*)",
+      "Read(./**/.env)",
+      "Read(./**/.env.*)",
+      "Read(./**/gcs-key.json)",
+      "Read(./**/*.pem)",
+      "Bash(cat *.env*)",
+      "Bash(type *.env*)",
+      "Bash(gcloud *)",
+      "Bash(git push*)",
+      "Bash(git reset --hard*)",
+      "Bash(git clean*)",
+      "Bash(rm -rf*)",
+      "Bash(docker compose up*)",
+      "Bash(docker-compose up*)",
+      "Bash(*deploy.sh*)",
+      "Bash(*deploy.ps1*)",
+      "Bash(*quick-update.ps1*)"
+    ]
+  },
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "Bash|Edit|Write|MultiEdit",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python \"$CLAUDE_PROJECT_DIR/.claude/hooks/guard.py\"",
+            "timeout": 10
+          }
+        ]
+      }
     ]
   }
 }
