@@ -1,5 +1,5 @@
 ---
-last_updated: 2026-09-29
+last_updated: 2026-11-03
 generated_by: codebase analysis
 status: auto-generated — keep in sync when making changes
 ---
@@ -55,6 +55,7 @@ to add UPPERCASE twins (`f2a3b4c5d6e7`, `g3b4c5d6e7f8`). Current state:
 |---|---|---|
 | `user_role`, `employment_status`, `gender`, `marital_status`, `id_type`, `id_type_nok`, `contract_type`, `contract_status`, `client_status`, `site_status`, `payroll_status`, `invoice_status`, `item_type`, `payment_status`, `departure_reason` | UPPERCASE names | native enum, no `values_callable` |
 | `availability_status` | lowercase values | model uses `values_callable` (type also has UPPERCASE labels added by `g3b4…`) |
+| `employee_type` | lowercase values | model uses `values_callable` |
 | `relationship` (referees/next-of-kin) | lowercase values in VARCHAR | `native_enum=False`, `values_callable` |
 | `zone_status`, `region_status` | UPPERCASE names in VARCHAR | `native_enum=False`, no `values_callable` |
 
@@ -187,6 +188,8 @@ Columns:
 - `region_id: UUID, NULL` — FK→regions.id (SET NULL), indexed — drives zone scoping
 - `postal_address: String, NULL` — retired
 - `education_background, job_title, notes: String, NULL` (job_title required by create API; `"Zone Manager"` title is required to be a zone manager in `zone_managers`)
+- `employee_type: Enum employee_type, NOT NULL, default guard`, indexed — guard | staff (security guard vs. admin staff). Added by `289a5091ff2e_add_employee_type`, which backfilled existing rows: `job_title ILIKE '%guard%' / '%security%' / '%watchman%'` → guard, everything else (incl. NULL job_title) → staff. Users correct it via the edit form.
+  Both API and database defaults are `guard`; explicit edits are preserved. List type filters do not change the headline counts: `total_active`, `total_guards` and `total_staff` count active/rehired employees within the caller's scope. `unallocated_guards` excludes staff.
 - `employment_status: Enum employment_status, NOT NULL, default ACTIVE` — active | inactive | terminated | on_leave | resigned | absconded | rehired
 - `hire_date, termination_date: Date, NULL`
 - `total_employment_periods: Integer, NOT NULL, default 1`
@@ -200,7 +203,7 @@ employment_history*, payrolls*, zone_manager_assignments*, employment_periods_li
 delete-orphan — deleting an employee deletes all of these), region_obj, current_period, current_site,
 site_allocations, transfers.
 Indexes: `ix_employees_org_id`, `ix_employees_employee_id`, `ix_employees_guard_no`,
-`ix_employees_region_id`, `ix_employees_employment_status`, `ix_employees_availability_status`,
+`ix_employees_region_id`, `ix_employees_employment_status`, `ix_employees_availability_status`, `ix_employees_employee_type`,
 `ix_employees_org_id_employment_status`, `ix_employees_org_id_availability_status`.
 Notes: `availability_status` + `current_site_id` are denormalized mirrors of the active row in
 `employee_site_allocations` and are maintained by allocations/sites/offboard code.
@@ -577,7 +580,8 @@ chronological — follow `down_revision`.
 | 18 | `k7f8a9b0c1d2` | `two_shift_daily_logs` | — | Converts daily logs to one log per site/day: adds morning/evening submitted flags + timestamps + log_status; adds shift_assignment, morning/evening status/notes to attendance; migrates old rows; drops daily_logs.shift, attendance.status/notes; adds unique constraints uq_daily_logs_org_site_date and uq_daily_log_attendance_employee. |
 | 19 | `fd2e9b24cce8` | `guard_kit_items` | 2026-08-23 | Creates guard_kit_items with uq_guard_kit_items_org_item. |
 | 20 | `a83b2f6d901c` | `add_daily_log_indexes` | 2026-09-29 | Adds four organization-scoped daily-log list indexes; retains existing submitter and child-table indexes. **Applied to Neon.** |
-| 21 | `b94c3a7e102d` | `add_issuance_filter_indexes` | 2026-09-29 | Adds recipient, item/return-status, and issue-date indexes on inventory_issuances. **Current head; applied to Neon.** |
+| 21 | `b94c3a7e102d` | `add_issuance_filter_indexes` | 2026-09-29 | Adds recipient, item/return-status, and issue-date indexes on inventory_issuances. **Applied to Neon.** |
+| 22 | `289a5091ff2e` | `add_employee_type` | — | Adds required guard/staff enum, guard default, index, and job-title backfill. **Current head; verified applied on 2026-11-03.** |
 
 Chain: `fc6820b147d4 → a1b2c3d4e5f6 → b9f3b1c2d4e5 → c1d2e3f4a5b6 → d2e3f4a5b6c7 → e4f5a6b7c8d9 →
 e3f4a5b6c7d8 → f1a2b3c4d5e6 → a2b3c4d5e6f7 → b3c4d5e6f7a8 → c4d5e6f7a8b9 → d5e6f7a8b9c0 →

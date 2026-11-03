@@ -1,6 +1,8 @@
 import { COMPANY_NAME, COMPANY_MOTTO } from '@/constants/branding';
 import { useState } from 'react';
 import { NavLink, useLocation } from 'react-router-dom';
+import { useQuery } from '@tanstack/react-query';
+import employeeService from '@/services/employeeService';
 import { useAuth } from '../../context/AuthContext';
 import { cn } from '../../lib/utils';
 import {
@@ -68,6 +70,13 @@ const Sidebar = ({ onClose }) => {
   const [assetsOpen, setAssetsOpen] = useState(isAssetsActive);
   const canManageUsers = USER_MANAGEMENT_ROLES.has(user?.role);
   const isZoneManager = user?.role === 'zone_manager';
+  // Active (active + rehired) headcount only; former employees are never included.
+  const { data: employeeCounts } = useQuery({
+    queryKey: ['employees', 'counts'],
+    queryFn: () => employeeService.getCounts(),
+    enabled: !!user,
+    staleTime: 60 * 1000,
+  });
 
   const handleLogout = async () => {
     await logout();
@@ -118,6 +127,11 @@ const Sidebar = ({ onClose }) => {
           >
             <item.icon className="w-5 h-5 flex-shrink-0" />
             {item.name}
+            {item.name === 'Employees' && employeeCounts && (
+              <span className="ml-auto text-xs bg-slate-700 text-slate-200 rounded-full px-2 py-0.5" data-testid="nav-employees-badge">
+                {employeeCounts.total_active}
+              </span>
+            )}
           </NavLink>
         ))}
 

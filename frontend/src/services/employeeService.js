@@ -37,6 +37,7 @@ const mapEmployeePayload = (data = {}) => ({
   postal_address: null,
   education_background: data.education_background || null,
   job_title: data.job_title || null,
+  employee_type: data.employee_type || undefined,
   employment_status: data.employment_status || 'active',
   hire_date: data.date_joined || data.hire_date || data.date_left || null,
   termination_date: data.termination_date || null,
@@ -46,11 +47,19 @@ const mapEmployeePayload = (data = {}) => ({
 const employeeService = {
   ...baseService,
   getAll: async (params) => {
-    const result = await baseService.getAll(params);
+    const response = await api.get('/employees', { params });
+    const result = unwrapListResponse(response, 'employees');
     return {
       ...result,
       data: result.data.map(normalizeEmployee),
+      counts: response.data?.counts || null,
     };
+  },
+  getCounts: async () => (await api.get('/employees/counts')).data,
+  getInactive: async (params) => {
+    const response = await api.get('/employees/inactive', { params });
+    const result = unwrapListResponse(response, 'employees');
+    return { ...result, data: result.data.map(normalizeEmployee) };
   },
   getById: async (id) => normalizeEmployee(await baseService.getById(id)),
   create: async (data) => normalizeEmployee(await baseService.create(mapEmployeePayload(data))),

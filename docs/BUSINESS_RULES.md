@@ -1,5 +1,5 @@
 ---
-last_updated: 2026-09-29
+last_updated: 2026-11-03
 generated_by: codebase analysis
 status: auto-generated — keep in sync when making changes
 ---
@@ -81,6 +81,20 @@ File: `backend/routers/employees.py`
   kit items (required and optional) are held. "Held" = an issuance with `quantity_returned <
   quantity_issued`.
 - Only `active` or `rehired` employees can be issued assets or offboarded.
+- **Former-employee scoping** (`ACTIVE_EMPLOYMENT_STATUSES` / `FORMER_EMPLOYMENT_STATUSES` in `models/enums.py`):
+  - Current = `active`, `rehired`. Former = `resigned`, `terminated`, `absconded`, `inactive` (contract-expired
+    departures are stored as `inactive`). `on_leave` is neither and is hidden from the default list.
+  - Former employees never appear in the main list (`GET /employees` defaults to active+rehired and drops former
+    statuses even when `status_filter`/`status_in` asks for them), never count in `counts.total_active`/guards/staff,
+    and never appear in any selector (`/employees/for-issuance`, `/allocations/available-guards`, payroll, user-link and
+    zone-manager pickers use `status_in=active,rehired`).
+  - Only `admin`/`director`/`hr` may see them: `GET /employees/inactive` (403 otherwise), `include_inactive=true` on
+    `GET /employees` (403 otherwise), and `counts.former_total` (null for other roles; never added to active totals).
+  - `/employees/inactive` derives `departure_reason`/`last_working_date` from the latest employment period
+    (fallback: `termination_date`, and the reason implied by status). Rehire from the Former section returns the
+    employee to the active list (status `rehired`).
+  - Frontend: Former Employees is a collapsible panel under the active list, rendered only for those roles; the sidebar
+    Employees badge shows `counts.total_active`.
 - **Offboarding** (`POST /employees/{id}/offboard`):
   - Departure reason → status: resigned→resigned, terminated→terminated, contract_expired→inactive,
     absconded→absconded, other→inactive. `termination_date = last_working_date`.

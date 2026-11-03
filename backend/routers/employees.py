@@ -3,9 +3,9 @@
 from fastapi import APIRouter, HTTPException, status, Depends, UploadFile, File, Query
 from fastapi.responses import RedirectResponse
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy import select, func, or_
+from sqlalchemy import select, func, or_, and_
 from sqlalchemy.orm import selectinload
-from pydantic import BaseModel, EmailStr, Field, field_validator
+from pydantic import BaseModel, EmailStr, Field, field_validator, computed_field
 from typing import Optional, List
 from datetime import datetime, timezone, date
 from uuid import UUID
@@ -20,13 +20,19 @@ from models.employee import (
     Employee, EmployeeBankAccount, EmployeeReferee, EmployeeNextOfKin,
     EmployeeContract, EmployeeDocument, EmploymentHistory, EmploymentPeriod
 )
-from models.enums import Gender, MaritalStatus, EmploymentStatus, IDType, ContractStatus, Relationship, DepartureReason, AvailabilityStatus
+from models.enums import (
+    Gender, MaritalStatus, EmploymentStatus, IDType, ContractStatus, Relationship, DepartureReason,
+    AvailabilityStatus, EmployeeType, ACTIVE_EMPLOYMENT_STATUSES, FORMER_EMPLOYMENT_STATUSES,
+)
 from models.inventory import InventoryIssuance, InventoryItem, AssetType, InventoryTransaction, WrittenOffRegister, GuardKitItem
 from models.allocation import EmployeeSiteAllocation
 from utils.auth import get_token_data
 from routers.guard_kit import build_kit_summary, GUARD_KIT_MANAGE_ROLES
 
 router = APIRouter(prefix="/employees", tags=["Employees"])
+
+# Roles allowed to see former (resigned/terminated/absconded/inactive) employees.
+FORMER_EMPLOYEE_ROLES = {"admin", "director", "hr"}
 
 
 # Ensure uploads directories exist
@@ -58,6 +64,7 @@ class EmployeeCreate(BaseModel):
     postal_address: Optional[str] = None
     education_background: Optional[str] = None
     job_title: str = Field(..., min_length=1)
+    employee_type: EmployeeType = EmployeeType.GUARD
     employment_status: EmploymentStatus = EmploymentStatus.ACTIVE
     hire_date: Optional[date] = None
     date_joined: Optional[date] = None
@@ -106,6 +113,7 @@ class EmployeeUpdate(BaseModel):
     postal_address: Optional[str] = None
     education_background: Optional[str] = None
     job_title: Optional[str] = None
+    employee_type: Optional[EmployeeType] = None
     employment_status: Optional[EmploymentStatus] = None
     hire_date: Optional[date] = None
     termination_date: Optional[date] = None
@@ -139,6 +147,7 @@ class EmployeeResponse(BaseModel):
     postal_address: Optional[str] = None
     education_background: Optional[str] = None
     job_title: Optional[str] = None
+    employee_type: EmployeeType = EmployeeType.GUARD
     employment_status: EmploymentStatus
     hire_date: Optional[date] = None
     termination_date: Optional[date] = None
@@ -160,12 +169,51 @@ class EmployeeResponse(BaseModel):
         from_attributes = True
 
 
+class EmployeeCounts(BaseModel):
+    total_active: int
+    active_guards: int
+    active_staff: int
+    unallocated_guards: int
+    # Separate from the active totals; null for roles that can't see former employees.
+    former_total: Optional[int] = None
+
+    @computed_field
+    @property
+    def total_guards(self) -> int:
+        return self.active_guards
+
+    @computed_field
+    @property
+    def total_staff(self) -> int:
+        return self.active_staff
+
+
+class FormerEmployeeResponse(EmployeeResponse):
+    departure_reason: Optional[str] = None
+    last_working_date: Optional[date] = None
+
+
+class FormerEmployeeListResponse(BaseModel):
+    employees: List[FormerEmployeeResponse]
+    total: int
+    page: int
+    page_size: int
+    total_pages: int
+
+
 class EmployeeListResponse(BaseModel):
     employees: List[EmployeeResponse]
     total: int
     page: int
     page_size: int
     total_pages: int
+    counts: EmployeeCounts
+
+    @computed_field
+    @property
+    def data(self) -> List[EmployeeResponse]:
+        # Keep the existing employees envelope for current clients.
+        return self.employees
 
 
 class IssuanceEmployeeResponse(BaseModel):
@@ -907,6 +955,58 @@ async def create_employee(
     return await build_employee_response(new_employee, db)
 
 
+async def zone_scoped_employee_query(org_id: UUID, user_id: UUID, role: str, db: AsyncSession):
+    """select(Employee) limited to the caller's org and, for zone managers, their zones."""
+    from models.zone import Region
+    from middleware.zone_scope import get_zone_ids_for_user
+
+    query = select(Employee).where(Employee.org_id == org_id)
+    allowed_zone_ids = await get_zone_ids_for_user(user_id, role, org_id, db)
+    if allowed_zone_ids is not None:
+        scoped_region_ids = select(Region.id).where(
+            Region.zone_id.in_(allowed_zone_ids), Region.org_id == org_id
+        )
+        query = query.where(Employee.region_id.in_(scoped_region_ids))
+    return query
+
+
+async def compute_employee_counts(db: AsyncSession, scoped_query, role: str) -> EmployeeCounts:
+    """Headline counts: active/rehired only; former employees counted separately (privileged roles only)."""
+    is_active = Employee.employment_status.in_(ACTIVE_EMPLOYMENT_STATUSES)
+    is_guard = Employee.employee_type == EmployeeType.GUARD
+    row = (
+        await db.execute(
+            scoped_query.with_only_columns(
+                func.count().filter(is_active),
+                func.count().filter(and_(is_active, is_guard)),
+                func.count().filter(and_(is_active, Employee.employee_type == EmployeeType.STAFF)),
+                func.count().filter(and_(is_active, is_guard, Employee.availability_status == AvailabilityStatus.AVAILABLE)),
+                func.count().filter(Employee.employment_status.in_(FORMER_EMPLOYMENT_STATUSES)),
+            )
+        )
+    ).one()
+    return EmployeeCounts(
+        total_active=row[0],
+        active_guards=row[1],
+        active_staff=row[2],
+        unallocated_guards=row[3],
+        former_total=row[4] if role in FORMER_EMPLOYEE_ROLES else None,
+    )
+
+
+@router.get("/counts", response_model=EmployeeCounts)
+async def get_employee_counts(
+    db: AsyncSession = Depends(get_db),
+    token_data: dict = Depends(get_token_data),
+):
+    """Lightweight headline counts (sidebar badge, summary cards)."""
+    org_id = UUID(token_data.get("org_id"))
+    user_id = UUID(token_data.get("sub"))
+    role = token_data.get("role", "")
+    scoped_query = await zone_scoped_employee_query(org_id, user_id, role, db)
+    return await compute_employee_counts(db, scoped_query, role)
+
+
 @router.get("", response_model=EmployeeListResponse)
 async def get_employees(
     page: int = Query(1, ge=1),
@@ -914,19 +1014,24 @@ async def get_employees(
     search: Optional[str] = None,
     status_filter: Optional[EmploymentStatus] = None,
     status_in: Optional[str] = None,
+    include_inactive: bool = False,
     availability_status: Optional[AvailabilityStatus] = None,
     region_id: Optional[UUID] = None,
     zone_id: Optional[UUID] = None,
     kit_status: Optional[str] = None,
     completion_status: Optional[str] = None,
+    employee_type: str = "all",
     sort_by: Optional[str] = None,
     sort_order: str = "desc",
     db: AsyncSession = Depends(get_db),
     token_data: dict = Depends(get_token_data)
 ):
-    """Get all employees with pagination and filters"""
+    """Get employees with pagination and filters.
+
+    Defaults to active/rehired employees. Former employees (resigned/terminated/absconded/inactive)
+    are excluded unless include_inactive=true, which only admin/director/hr may use.
+    """
     from models.zone import Region
-    from middleware.zone_scope import get_zone_ids_for_user
 
     if kit_status and kit_status not in ("complete", "incomplete", "missing_required"):
         raise HTTPException(status_code=400, detail="kit_status must be one of complete, incomplete, missing_required")
@@ -934,21 +1039,31 @@ async def get_employees(
         raise HTTPException(status_code=400, detail="completion_status must be one of complete, nearly_complete, incomplete")
     if sort_order not in ("asc", "desc"):
         raise HTTPException(status_code=400, detail="sort_order must be one of asc, desc")
+    if employee_type not in ("all", "guard", "staff"):
+        raise HTTPException(status_code=400, detail="employee_type must be one of guard, staff, all")
 
     org_id = UUID(token_data.get("org_id"))
     user_id = UUID(token_data.get("sub"))
     role = token_data.get("role", "")
+    if include_inactive and role not in FORMER_EMPLOYEE_ROLES:
+        raise HTTPException(status_code=403, detail="Not authorized to view former employees")
 
-    # Base query
-    query = select(Employee).where(Employee.org_id == org_id)
+    # Base query (org + zone scoping)
+    query = await zone_scoped_employee_query(org_id, user_id, role, db)
 
-    # Zone-based data scoping
-    allowed_zone_ids = await get_zone_ids_for_user(user_id, role, org_id, db)
-    if allowed_zone_ids is not None:
-        scoped_region_ids = select(Region.id).where(
-            Region.zone_id.in_(allowed_zone_ids), Region.org_id == org_id
-        )
-        query = query.where(Employee.region_id.in_(scoped_region_ids))
+    # Headline counts within the caller's scope, ignoring the other filters, so the type tabs
+    # and summary cards stay stable while the user filters the list.
+    counts = await compute_employee_counts(db, query, role)
+
+    # Former employees never appear in the list unless explicitly requested by a privileged role.
+    # Without an explicit status filter, default to current (active/rehired) employees.
+    if not include_inactive:
+        query = query.where(Employee.employment_status.notin_(FORMER_EMPLOYMENT_STATUSES))
+        if not status_filter and not status_in:
+            query = query.where(Employee.employment_status.in_(ACTIVE_EMPLOYMENT_STATUSES))
+
+    if employee_type != "all":
+        query = query.where(Employee.employee_type == EmployeeType(employee_type))
 
     # Apply filters
     if search:
@@ -1086,7 +1201,103 @@ async def get_employees(
         total=total,
         page=page,
         page_size=page_size,
-        total_pages=(total + page_size - 1) // page_size
+        total_pages=(total + page_size - 1) // page_size,
+        counts=counts,
+    )
+
+
+@router.get("/inactive", response_model=FormerEmployeeListResponse)
+async def get_inactive_employees(
+    page: int = Query(1, ge=1),
+    page_size: int = Query(10, ge=1, le=100),
+    search: Optional[str] = None,
+    departure_reason: Optional[str] = None,
+    zone_id: Optional[UUID] = None,
+    region_id: Optional[UUID] = None,
+    date_from: Optional[date] = None,
+    date_to: Optional[date] = None,
+    db: AsyncSession = Depends(get_db),
+    token_data: dict = Depends(get_token_data),
+):
+    """Former employees (resigned/terminated/absconded/inactive). admin/director/hr only."""
+    from models.zone import Region
+
+    org_id = UUID(token_data.get("org_id"))
+    user_id = UUID(token_data.get("sub"))
+    role = token_data.get("role", "")
+    if role not in FORMER_EMPLOYEE_ROLES:
+        raise HTTPException(status_code=403, detail="Not authorized to view former employees")
+
+    reason_enum = None
+    if departure_reason:
+        if departure_reason not in DepartureReason._value2member_map_:
+            raise HTTPException(status_code=400, detail=f"Invalid departure_reason: {departure_reason}")
+        reason_enum = DepartureReason(departure_reason)
+
+    # Latest employment period = the one the employee most recently left.
+    def latest_period(column):
+        return (
+            select(column)
+            .where(EmploymentPeriod.employee_id == Employee.id)
+            .order_by(EmploymentPeriod.period_number.desc())
+            .limit(1)
+            .correlate(Employee)
+            .scalar_subquery()
+        )
+
+    reason_sq = latest_period(EmploymentPeriod.departure_reason)
+    last_date_expr = func.coalesce(latest_period(EmploymentPeriod.end_date), Employee.termination_date)
+
+    query = await zone_scoped_employee_query(org_id, user_id, role, db)
+    query = query.where(Employee.employment_status.in_(FORMER_EMPLOYMENT_STATUSES))
+
+    if search:
+        query = query.where(
+            or_(
+                Employee.first_name.ilike(f"%{search}%"),
+                Employee.last_name.ilike(f"%{search}%"),
+                Employee.employee_id.ilike(f"%{search}%"),
+                Employee.guard_no.ilike(f"%{search}%"),
+                Employee.phone_1.ilike(f"%{search}%"),
+            )
+        )
+    if reason_enum:
+        query = query.where(reason_sq == reason_enum)
+    if region_id:
+        query = query.where(Employee.region_id == region_id)
+    elif zone_id:
+        region_ids = select(Region.id).where(Region.zone_id == zone_id, Region.org_id == org_id)
+        query = query.where(Employee.region_id.in_(region_ids))
+    if date_from:
+        query = query.where(last_date_expr >= date_from)
+    if date_to:
+        query = query.where(last_date_expr <= date_to)
+
+    total = (await db.execute(select(func.count()).select_from(query.subquery()))).scalar() or 0
+
+    rows = (
+        await db.execute(
+            query.add_columns(reason_sq.label("departure_reason"), last_date_expr.label("last_working_date"))
+            .order_by(last_date_expr.desc().nullslast(), Employee.first_name)
+            .offset((page - 1) * page_size)
+            .limit(page_size)
+        )
+    ).all()
+
+    employees = [row[0] for row in rows]
+    enriched = await build_employee_responses(employees, db)
+    status_to_reason = {"resigned": "resigned", "terminated": "terminated", "absconded": "absconded", "inactive": "other"}
+    for item, row in zip(enriched, rows):
+        reason = row[1]
+        item["departure_reason"] = reason.value if reason else status_to_reason.get(row[0].employment_status.value)
+        item["last_working_date"] = row[2]
+
+    return FormerEmployeeListResponse(
+        employees=enriched,
+        total=total,
+        page=page,
+        page_size=page_size,
+        total_pages=(total + page_size - 1) // page_size,
     )
 
 
@@ -1579,6 +1790,8 @@ async def update_employee(
 
     # Update fields
     update_data = employee_update.model_dump(exclude_unset=True)
+    if update_data.get("employee_type") is None:
+        update_data.pop("employee_type", None)  # NOT NULL column; ignore explicit nulls
     for field, value in update_data.items():
         setattr(employee, field, value)
 

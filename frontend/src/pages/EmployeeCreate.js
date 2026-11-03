@@ -5,6 +5,7 @@ import { Button } from '../components/ui/button';
 import { Input } from '../components/ui/input';
 import { Label } from '../components/ui/label';
 import { Textarea } from '../components/ui/textarea';
+import { RadioGroup, RadioGroupItem } from '../components/ui/radio-group';
 import {
   Select,
   SelectContent,
@@ -23,6 +24,7 @@ const EmployeeCreate = () => {
   const navigate = useNavigate();
   const [errors, setErrors] = useState({});
   const [formData, setFormData] = useState({
+    employee_type: 'guard',
     first_name: '',
     middle_name: '',
     last_name: '',
@@ -127,6 +129,19 @@ const EmployeeCreate = () => {
             <CardTitle className="text-lg">Basic Information</CardTitle>
           </CardHeader>
           <CardContent className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+            <div className="space-y-2 md:col-span-2 lg:col-span-3">
+              <Label>Employee Type *</Label>
+              <RadioGroup value={formData.employee_type} onValueChange={(value) => handleChange('employee_type', value)} className="flex gap-6" data-testid="radio-employee-type">
+                <div className="flex items-center gap-2">
+                  <RadioGroupItem value="guard" id="employee_type_guard" />
+                  <Label htmlFor="employee_type_guard" className="font-normal">Security Guard</Label>
+                </div>
+                <div className="flex items-center gap-2">
+                  <RadioGroupItem value="staff" id="employee_type_staff" />
+                  <Label htmlFor="employee_type_staff" className="font-normal">Admin Staff</Label>
+                </div>
+              </RadioGroup>
+            </div>
             <div className="space-y-2">
               <Label htmlFor="first_name">First Name *</Label>
               <Input id="first_name" value={formData.first_name} onChange={(event) => handleChange('first_name', event.target.value)} className={errors.first_name ? 'border-red-500' : ''} data-testid="input-first-name" />

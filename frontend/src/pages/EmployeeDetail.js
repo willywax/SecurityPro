@@ -7,6 +7,7 @@ import { Button } from '../components/ui/button';
 import { Input } from '../components/ui/input';
 import { Label } from '../components/ui/label';
 import { Textarea } from '../components/ui/textarea';
+import { RadioGroup, RadioGroupItem } from '../components/ui/radio-group';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '../components/ui/select';
 import { Badge } from '../components/ui/badge';
 import { Progress } from '../components/ui/progress';
@@ -674,6 +675,13 @@ const EmployeeDetail = () => {
           <Card>
             <CardHeader><CardTitle className="text-lg">Employee Profile</CardTitle></CardHeader>
             <CardContent className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+              <div className="space-y-2 md:col-span-2 lg:col-span-3">
+                <Label>Employee Type *</Label>
+                <RadioGroup value={form.employee_type || 'guard'} disabled={!editing} onValueChange={(value) => setForm((current) => ({ ...current, employee_type: value }))} className="flex gap-6" data-testid="radio-employee-type">
+                  <div className="flex items-center gap-2"><RadioGroupItem value="guard" id="edit_employee_type_guard" /><Label htmlFor="edit_employee_type_guard" className="font-normal">Security Guard</Label></div>
+                  <div className="flex items-center gap-2"><RadioGroupItem value="staff" id="edit_employee_type_staff" /><Label htmlFor="edit_employee_type_staff" className="font-normal">Admin Staff</Label></div>
+                </RadioGroup>
+              </div>
               <div className="space-y-2"><Label>First Name</Label><Input value={form.first_name || ''} disabled={!editing} onChange={(event) => setForm((current) => ({ ...current, first_name: event.target.value }))} /></div>
               <div className="space-y-2"><Label>Middle Name</Label><Input value={form.middle_name || ''} disabled={!editing} onChange={(event) => setForm((current) => ({ ...current, middle_name: event.target.value }))} /></div>
               <div className="space-y-2"><Label>Last Name</Label><Input value={form.last_name || ''} disabled={!editing} onChange={(event) => setForm((current) => ({ ...current, last_name: event.target.value }))} /></div>

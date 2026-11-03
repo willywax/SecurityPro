@@ -1,5 +1,5 @@
 ---
-last_updated: 2026-09-29
+last_updated: 2026-11-03
 generated_by: codebase analysis
 status: auto-generated — keep in sync when making changes
 ---
@@ -243,9 +243,15 @@ POST /api/employees
 
 GET /api/employees
   Auth: any — 🔒 zone-scoped (employees whose region is in the ZM's zones)
-  Params: `page=1`, `page_size=50 (≤500)`, `search` (first/last name, employee_id, guard_no, phone_1), `status_filter` (EmploymentStatus) or `status_in` (comma list), `availability_status`, `region_id` or `zone_id`, `kit_status` (complete | incomplete | missing_required), `completion_status` (complete=100 | nearly_complete=75–99 | incomplete<75), `sort_by` (`completion_percent` only), `sort_order` (asc|desc)
-  Returns: `{employees: [EmployeeResponse], total, page, page_size, total_pages}`
+  Params: `page=1`, `page_size=50 (≤500)`, `search` (first/last name, employee_id, guard_no, phone_1), `status_filter` (EmploymentStatus) or `status_in` (comma list), `availability_status`, `region_id` or `zone_id`, `kit_status` (complete | incomplete | missing_required), `completion_status` (complete=100 | nearly_complete=75–99 | incomplete<75), `sort_by` (`completion_percent` only), `sort_order` (asc|desc), `employee_type` (guard | staff | all, default all), `include_inactive` (bool; admin/director/hr only, else 403). Default list = active+rehired only
+  Returns: `{employees: [EmployeeResponse], total, page, page_size, total_pages, counts: {total_active, active_guards, active_staff, unallocated_guards, former_total}}`
+  `counts` covers active + rehired employees within the caller's zone scope and ignores every other filter (so tabs/summary cards stay stable); `unallocated_guards` = active guards with `availability_status = available`.
   Business rules: loads **all** matching rows, computes 8-section completion for all of them, filters/sorts in Python, then slices the page. Kit filter only applies if the org has kit items.
+
+GET /api/employees/inactive
+  Auth: admin, director, hr only (403 otherwise) — 🔒 zone-scoped
+  Query: page, page_size (default 10), search, departure_reason (resigned|terminated|absconded|contract_expired|other), zone_id, region_id, date_from, date_to (on last_working_date)
+  Returns: `{employees: [EmployeeResponse + departure_reason, last_working_date], total, page, page_size, total_pages}` — only resigned/terminated/absconded/inactive; each row includes `employee_type` and `total_employment_periods`.
 
 GET /api/employees/for-issuance
   Auth: any — 🔒 non-full-access roles limited to assigned zones

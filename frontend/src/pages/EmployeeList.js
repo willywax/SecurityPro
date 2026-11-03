@@ -1,6 +1,9 @@
 import { useEffect, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
-import { useQuery } from '@tanstack/react-query';
+import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
+import { toast } from 'sonner';
+import { useAuth } from '../context/AuthContext';
+import { formatApiError } from '@/utils/errors';
 import { useFilterState } from '@/hooks/useFilterState';
 import { Button } from '../components/ui/button';
 import { Input } from '../components/ui/input';
@@ -21,7 +24,9 @@ import {
 } from '../components/ui/table';
 import { Badge } from '../components/ui/badge';
 import { Card, CardContent } from '../components/ui/card';
-import { Search, Plus, ChevronLeft, ChevronRight, User, Phone, Mail, Loader2, AlertTriangle, X, ArrowUp, ArrowDown, ArrowUpDown } from 'lucide-react';
+import { Tabs, TabsList, TabsTrigger } from '../components/ui/tabs';
+import { Dialog, DialogContent, DialogHeader, DialogFooter, DialogTitle, DialogDescription } from '../components/ui/dialog';
+import { Search, Plus, ChevronLeft, ChevronRight, User, Phone, Mail, Loader2, AlertTriangle, X, ArrowUp, ArrowDown, ArrowUpDown, ChevronDown, UserX, RotateCcw } from 'lucide-react';
 import employeeService from '@/services/employeeService';
 import regionService from '@/services/regionService';
 import zoneService from '@/services/zoneService';
@@ -99,7 +104,227 @@ const EmployeeAvatar = ({ employee, size = 'md' }) => {
   );
 };
 
+const FORMER_ROLES = new Set(['admin', 'director', 'hr']);
+
+const DEPARTURE_BADGES = {
+  resigned: ['Resigned', 'bg-slate-100 text-slate-700 border-slate-200'],
+  terminated: ['Terminated', 'bg-red-100 text-red-700 border-red-200'],
+  absconded: ['Absconded', 'bg-orange-100 text-orange-700 border-orange-200'],
+  contract_expired: ['Contract Expired', 'bg-amber-100 text-amber-700 border-amber-200'],
+  other: ['Other', 'bg-slate-100 text-slate-600 border-slate-200'],
+};
+
+const FORMER_DEFAULTS = { search: '', reason: 'all', zone: 'all', from: '', to: '' };
+
+const FormerEmployeesSection = ({ zones, formerTotal }) => {
+  const navigate = useNavigate();
+  const queryClient = useQueryClient();
+  const [open, setOpen] = useState(false);
+  const [f, setF] = useState(FORMER_DEFAULTS);
+  const [debouncedSearch, setDebouncedSearch] = useState('');
+  const [page, setPage] = useState(1);
+  const [rehireTarget, setRehireTarget] = useState(null);
+  const [rehireForm, setRehireForm] = useState({ rehire_date: '', notes: '' });
+  const pageSize = 10;
+
+  useEffect(() => {
+    const t = window.setTimeout(() => setDebouncedSearch(f.search), 300);
+    return () => window.clearTimeout(t);
+  }, [f.search]);
+
+  const update = (patch) => { setF((prev) => ({ ...prev, ...patch })); setPage(1); };
+
+  const { data, isLoading, isError, error } = useQuery({
+    queryKey: ['employees', 'former', { page, search: debouncedSearch, reason: f.reason, zone: f.zone, from: f.from, to: f.to }],
+    queryFn: () => employeeService.getInactive({
+      page,
+      page_size: pageSize,
+      search: debouncedSearch || undefined,
+      departure_reason: f.reason !== 'all' ? f.reason : undefined,
+      zone_id: f.zone !== 'all' ? f.zone : undefined,
+      date_from: f.from || undefined,
+      date_to: f.to || undefined,
+    }),
+    enabled: open,
+    placeholderData: (previous) => previous,
+  });
+  const rows = data?.data || [];
+  const total = data?.total || 0;
+  const totalPages = data?.totalPages || 1;
+
+  const rehireMutation = useMutation({
+    mutationFn: ({ id, payload }) => employeeService.rehire(id, payload),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ['employees'] });
+      toast.success('Employee rehired — now in the active list');
+      setRehireTarget(null);
+    },
+    onError: (err) => toast.error(formatApiError(err, 'Failed to rehire employee')),
+  });
+
+  return (
+    <div className="border border-slate-200 rounded-lg bg-white" data-testid="former-employees-section">
+      <button
+        type="button"
+        onClick={() => setOpen((v) => !v)}
+        className="w-full flex items-center justify-between px-4 py-3 text-left"
+        data-testid="toggle-former-employees"
+        aria-expanded={open}
+      >
+        <span className="flex items-center gap-2 font-medium text-slate-900">
+          <UserX className="w-4 h-4 text-slate-500" />
+          Former Employees
+          <Badge variant="outline" className="bg-slate-100 text-slate-600 border-slate-200 font-normal" data-testid="former-count-badge">
+            {formerTotal ?? '—'}
+          </Badge>
+        </span>
+        <ChevronDown className={`w-4 h-4 text-slate-500 transition-transform ${open ? 'rotate-180' : ''}`} />
+      </button>
+
+      {open && (
+        <div className="border-t border-slate-200 p-4 space-y-4">
+          <div className="flex flex-col sm:flex-row flex-wrap gap-3">
+            <div className="relative flex-1 min-w-[200px] max-w-md">
+              <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-slate-400" />
+              <Input type="search" placeholder="Search by name, phone, ID..." value={f.search} onChange={(e) => update({ search: e.target.value })} className="pl-9" data-testid="input-search-former" />
+            </div>
+            <Select value={f.reason} onValueChange={(v) => update({ reason: v })}>
+              <SelectTrigger className="w-full sm:w-[180px]"><SelectValue placeholder="Departure Reason" /></SelectTrigger>
+              <SelectContent>
+                <SelectItem value="all">All Reasons</SelectItem>
+                <SelectItem value="resigned">Resigned</SelectItem>
+                <SelectItem value="terminated">Terminated</SelectItem>
+                <SelectItem value="absconded">Absconded</SelectItem>
+                <SelectItem value="contract_expired">Contract Expired</SelectItem>
+                <SelectItem value="other">Other</SelectItem>
+              </SelectContent>
+            </Select>
+            <Select value={f.zone} onValueChange={(v) => update({ zone: v })}>
+              <SelectTrigger className="w-full sm:w-[160px]"><SelectValue placeholder="All Zones" /></SelectTrigger>
+              <SelectContent>
+                <SelectItem value="all">All Zones</SelectItem>
+                {zones.map((z) => <SelectItem key={z.id} value={z.id}>{z.zone_name}</SelectItem>)}
+              </SelectContent>
+            </Select>
+            <div className="flex items-center gap-2">
+              <Input type="date" value={f.from} onChange={(e) => update({ from: e.target.value })} className="w-[150px]" aria-label="Left from" />
+              <span className="text-slate-400 text-sm">to</span>
+              <Input type="date" value={f.to} onChange={(e) => update({ to: e.target.value })} className="w-[150px]" aria-label="Left to" />
+            </div>
+          </div>
+
+          {isLoading ? (
+            <div className="flex justify-center py-8"><Loader2 className="w-6 h-6 animate-spin text-slate-400" /></div>
+          ) : isError ? (
+            <p className="text-center text-red-600 py-8">{error?.response?.data?.detail || 'Failed to load former employees'}</p>
+          ) : rows.length === 0 ? (
+            <p className="text-center text-slate-500 py-8">No former employees found</p>
+          ) : (
+            <div className="overflow-x-auto rounded-lg border border-slate-200">
+              <Table>
+                <TableHeader>
+                  <TableRow className="bg-slate-50">
+                    <TableHead className="font-semibold">Photo</TableHead>
+                    <TableHead className="font-semibold">Name</TableHead>
+                    <TableHead className="font-semibold">Guard No</TableHead>
+                    <TableHead className="font-semibold">Type</TableHead>
+                    <TableHead className="font-semibold">Zone</TableHead>
+                    <TableHead className="font-semibold">Region</TableHead>
+                    <TableHead className="font-semibold">Departure Reason</TableHead>
+                    <TableHead className="font-semibold">Last Working Date</TableHead>
+                    <TableHead className="font-semibold">Periods</TableHead>
+                    <TableHead className="font-semibold">Actions</TableHead>
+                  </TableRow>
+                </TableHeader>
+                <TableBody>
+                  {rows.map((e) => {
+                    const [label, cls] = DEPARTURE_BADGES[e.departure_reason] || ['—', 'bg-slate-100 text-slate-500 border-slate-200'];
+                    return (
+                      <TableRow key={e.id} data-testid={`former-row-${e.id}`}>
+                        <TableCell><EmployeeAvatar employee={e} size="sm" /></TableCell>
+                        <TableCell className="font-medium text-slate-900">{e.full_name}</TableCell>
+                        <TableCell>{e.guard_no || '-'}</TableCell>
+                        <TableCell className="capitalize">{e.employee_type || '-'}</TableCell>
+                        <TableCell>{e.zone_name || '-'}</TableCell>
+                        <TableCell>{e.region_name || '-'}</TableCell>
+                        <TableCell><Badge variant="outline" className={cls}>{label}</Badge></TableCell>
+                        <TableCell>{e.last_working_date ? new Date(e.last_working_date).toLocaleDateString() : '-'}</TableCell>
+                        <TableCell>{e.total_employment_periods ?? 1}</TableCell>
+                        <TableCell>
+                          <div className="flex gap-2">
+                            <Button variant="outline" size="sm" onClick={() => navigate(`/employees/${e.id}`)}>View Profile</Button>
+                            <Button
+                              size="sm"
+                              className="bg-[#0F172A] hover:bg-slate-800"
+                              onClick={() => { setRehireForm({ rehire_date: new Date().toISOString().slice(0, 10), notes: '' }); setRehireTarget(e); }}
+                              data-testid={`btn-rehire-${e.id}`}
+                            >
+                              <RotateCcw className="w-3.5 h-3.5 mr-1" />Rehire
+                            </Button>
+                          </div>
+                        </TableCell>
+                      </TableRow>
+                    );
+                  })}
+                </TableBody>
+              </Table>
+            </div>
+          )}
+
+          {totalPages > 1 && (
+            <div className="flex items-center justify-between">
+              <p className="text-sm text-slate-500">{total} former employees</p>
+              <div className="flex items-center gap-2">
+                <Button variant="outline" size="sm" onClick={() => setPage(page - 1)} disabled={page <= 1}><ChevronLeft className="w-4 h-4" /></Button>
+                <span className="text-sm text-slate-600">Page {page} of {totalPages}</span>
+                <Button variant="outline" size="sm" onClick={() => setPage(page + 1)} disabled={page >= totalPages}><ChevronRight className="w-4 h-4" /></Button>
+              </div>
+            </div>
+          )}
+        </div>
+      )}
+
+      <Dialog open={!!rehireTarget} onOpenChange={(o) => !o && setRehireTarget(null)}>
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>Rehire {rehireTarget?.full_name}</DialogTitle>
+            <DialogDescription>Starts a new employment period and returns them to the active list.</DialogDescription>
+          </DialogHeader>
+          <div className="space-y-3">
+            <div>
+              <label className="text-sm font-medium text-slate-700">Rehire date</label>
+              <Input type="date" value={rehireForm.rehire_date} onChange={(e) => setRehireForm({ ...rehireForm, rehire_date: e.target.value })} />
+            </div>
+            <div>
+              <label className="text-sm font-medium text-slate-700">Notes (optional)</label>
+              <Input value={rehireForm.notes} onChange={(e) => setRehireForm({ ...rehireForm, notes: e.target.value })} />
+            </div>
+          </div>
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setRehireTarget(null)}>Cancel</Button>
+            <Button
+              className="bg-[#0F172A] hover:bg-slate-800"
+              disabled={!rehireForm.rehire_date || rehireMutation.isPending}
+              onClick={() => rehireMutation.mutate({ id: rehireTarget.id, payload: rehireForm })}
+            >
+              {rehireMutation.isPending ? 'Rehiring...' : 'Confirm Rehire'}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+    </div>
+  );
+};
+
+const SUMMARY_CARDS = [
+  ['Total Active', 'total_active'],
+  ['Guards', 'total_guards'],
+  ['Staff', 'total_staff'],
+  ['Unallocated', 'unallocated_guards'], // active guards not on a site; staff aren't allocated
+];
+
 const FILTER_DEFAULTS = {
+  type: 'all',
   search: '',
   status: 'all',
   availability: 'all',
@@ -114,6 +339,8 @@ const FILTER_DEFAULTS = {
 
 const EmployeeList = () => {
   const navigate = useNavigate();
+  const { user } = useAuth();
+  const canSeeFormer = FORMER_ROLES.has(user?.role);
   const { filters, setFilters, setFilter, clearFilters, hasActiveFilters } = useFilterState(FILTER_DEFAULTS);
   const [bannerDismissed, setBannerDismissed] = useState(
     () => sessionStorage.getItem('contractExpiryDismissed') === '1'
@@ -131,6 +358,7 @@ const EmployeeList = () => {
     setBannerDismissed(true);
   };
 
+  const typeFilter = filters.type;
   const search = filters.search;
   const statusFilter = filters.status;
   const availabilityFilter = filters.availability;
@@ -167,11 +395,12 @@ const EmployeeList = () => {
   }, [search]);
 
   const { data, isLoading, isError, error } = useQuery({
-    queryKey: ['employees', { page, pageSize, search: debouncedSearch, statusFilter, availabilityFilter, regionFilter, zoneFilter, kitFilter, completionFilter, sortBy, sortOrder }],
+    queryKey: ['employees', { page, pageSize, typeFilter, search: debouncedSearch, statusFilter, availabilityFilter, regionFilter, zoneFilter, kitFilter, completionFilter, sortBy, sortOrder }],
     queryFn: () =>
       employeeService.getAll({
         page,
         page_size: pageSize,
+        employee_type: typeFilter !== 'all' ? typeFilter : undefined,
         search: debouncedSearch || undefined,
         status_filter: statusFilter !== 'all' ? statusFilter : undefined,
         availability_status: availabilityFilter !== 'all' ? availabilityFilter : undefined,
@@ -182,11 +411,14 @@ const EmployeeList = () => {
         sort_by: sortBy || undefined,
         sort_order: sortBy ? sortOrder : undefined,
       }),
+    placeholderData: (previous) => previous, // keep tabs/cards rendered while switching type
   });
 
   const employees = data?.data || [];
   const total = data?.total || 0;
   const totalPages = data?.totalPages || 1;
+  const counts = data?.counts;
+  const hasListFilters = typeFilter !== 'all' || search || statusFilter !== 'all' || availabilityFilter !== 'all' || zoneFilter !== 'all' || regionFilter !== 'all' || kitFilter !== 'all' || completionFilter !== 'all';
 
   return (
     <div className="space-y-6" data-testid="employees-page">
@@ -201,6 +433,23 @@ const EmployeeList = () => {
             Add Employee
           </Button>
         </Link>
+      </div>
+
+      <Tabs value={typeFilter} onValueChange={(value) => setFilters({ type: value, page: '1' })}>
+        <TabsList data-testid="employee-type-tabs">
+          <TabsTrigger value="all" data-testid="tab-type-all">All Active{counts ? ` (${counts.total_active})` : ''}</TabsTrigger>
+          <TabsTrigger value="guard" data-testid="tab-type-guard">Guards{counts ? ` (${counts.total_guards})` : ''}</TabsTrigger>
+          <TabsTrigger value="staff" data-testid="tab-type-staff">Staff{counts ? ` (${counts.total_staff})` : ''}</TabsTrigger>
+        </TabsList>
+      </Tabs>
+
+      <div className="grid grid-cols-2 lg:grid-cols-4 gap-4" data-testid="employee-summary-cards">
+        {SUMMARY_CARDS.map(([label, key]) => (
+          <Card key={key}><CardContent className="pt-5">
+            <p className="text-sm text-slate-500">{label}</p>
+            <p className="text-2xl font-semibold text-slate-900">{counts ? Number(counts[key]).toLocaleString() : '—'}</p>
+          </CardContent></Card>
+        ))}
       </div>
 
       {/* Contract expiry banner */}
@@ -251,11 +500,6 @@ const EmployeeList = () => {
             <SelectItem value="all">All Statuses</SelectItem>
             <SelectItem value="active">Active</SelectItem>
             <SelectItem value="rehired">Rehired</SelectItem>
-            <SelectItem value="on_leave">On Leave</SelectItem>
-            <SelectItem value="inactive">Inactive</SelectItem>
-            <SelectItem value="resigned">Resigned</SelectItem>
-            <SelectItem value="terminated">Terminated</SelectItem>
-            <SelectItem value="absconded">Absconded</SelectItem>
           </SelectContent>
         </Select>
         <Select value={availabilityFilter} onValueChange={(value) => setFilters({ availability: value, page: '1' })}>
@@ -331,11 +575,11 @@ const EmployeeList = () => {
             <User className="w-12 h-12 text-slate-300 mx-auto mb-4" />
             <h3 className="text-lg font-medium text-slate-900 mb-1">No employees found</h3>
             <p className="text-slate-500 text-sm mb-4">
-              {search || statusFilter !== 'all' || availabilityFilter !== 'all' || zoneFilter !== 'all' || regionFilter !== 'all' || kitFilter !== 'all' || completionFilter !== 'all'
+              {hasListFilters
                 ? 'Try adjusting your search or filters'
                 : 'Get started by adding your first employee'}
             </p>
-            {!search && statusFilter === 'all' && availabilityFilter === 'all' && zoneFilter === 'all' && regionFilter === 'all' && kitFilter === 'all' && completionFilter === 'all' && (
+            {!hasListFilters && (
               <Link to="/employees/new">
                 <Button className="bg-[#0F172A] hover:bg-slate-800">
                   <Plus className="w-4 h-4 mr-2" />
@@ -498,6 +742,8 @@ const EmployeeList = () => {
           )}
         </>
       )}
+
+      {canSeeFormer && <FormerEmployeesSection zones={zones} formerTotal={counts?.former_total} />}
     </div>
   );
 };

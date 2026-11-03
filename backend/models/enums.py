@@ -44,10 +44,27 @@ class EmploymentStatus(str, enum.Enum):
     REHIRED = "rehired"
 
 
+# Current employees: the only statuses shown in the main list, summary counts and every selector.
+ACTIVE_EMPLOYMENT_STATUSES = (EmploymentStatus.ACTIVE, EmploymentStatus.REHIRED)
+# Former employees: only visible via GET /employees/inactive (admin/director/hr).
+FORMER_EMPLOYMENT_STATUSES = (
+    EmploymentStatus.RESIGNED,
+    EmploymentStatus.TERMINATED,
+    EmploymentStatus.ABSCONDED,
+    EmploymentStatus.INACTIVE,
+)
+
+
 class AvailabilityStatus(str, enum.Enum):
     """Guard availability for site allocation."""
     AVAILABLE = "available"
     ALLOCATED = "allocated"
+
+
+class EmployeeType(str, enum.Enum):
+    """Security guard vs. admin/office staff."""
+    GUARD = "guard"
+    STAFF = "staff"
 
 
 class DepartureReason(str, enum.Enum):

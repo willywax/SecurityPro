@@ -62,7 +62,7 @@ const UsersPage = () => {
 
   const employeesQuery = useQuery({
     queryKey: ['employees', 'user-options'],
-    queryFn: () => employeeService.getAll({ page_size: 100, status_filter: 'active' }),
+    queryFn: () => employeeService.getAll({ page_size: 100, status_in: 'active,rehired' }),
     enabled: canManageUsers,
   });
 

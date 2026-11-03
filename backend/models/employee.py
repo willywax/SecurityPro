@@ -13,6 +13,7 @@ from models.enums import (
     Relationship,
     DepartureReason,
     AvailabilityStatus,
+    EmployeeType,
 )
 import uuid
 
@@ -50,6 +51,18 @@ class Employee(BaseModel):
     # Employment Information
     education_background = Column(String, nullable=True)
     job_title = Column(String, nullable=True)
+    employee_type = Column(
+        SQLEnum(
+            EmployeeType,
+            name="employee_type",
+            create_type=True,
+            values_callable=lambda enum_cls: [item.value for item in enum_cls],
+        ),
+        nullable=False,
+        default=EmployeeType.GUARD,
+        server_default="guard",
+        index=True,
+    )
     employment_status = Column(
         SQLEnum(EmploymentStatus, name="employment_status", create_type=True),
         default=EmploymentStatus.ACTIVE,

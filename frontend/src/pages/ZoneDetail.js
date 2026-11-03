@@ -44,7 +44,7 @@ const ZoneDetail = () => {
   // Fetch zone manager candidates
   const managersQuery = useQuery({
     queryKey: ['employees', 'zone-managers'],
-    queryFn: () => employeeService.getAll({ page: 1, page_size: 200, status_filter: 'active' }),
+    queryFn: () => employeeService.getAll({ page: 1, page_size: 200, status_in: 'active,rehired' }),
     enabled: showManagerForm,
   });
   const managerCandidates = (managersQuery.data?.data || []).filter(

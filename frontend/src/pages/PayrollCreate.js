@@ -63,7 +63,7 @@ const SingleEntryForm = ({ api, onSuccess }) => {
   const [noContractWarning, setNoContractWarning] = useState(false);
 
   useEffect(() => {
-    api.get('/employees?page_size=100&status_filter=active')
+    api.get('/employees?page_size=100&status_in=active,rehired')
       .then(r => setEmployees(r.data.employees || []))
       .catch(() => {});
     api.get('/zones')
@@ -315,7 +315,7 @@ const BulkEntryForm = ({ api, onSuccess }) => {
     if (!month) return;
     setLoadingEmployees(true);
     try {
-      const r = await api.get('/employees?page_size=100&status_filter=active');
+      const r = await api.get('/employees?page_size=100&status_in=active,rehired');
       const emps = r.data.employees || [];
       setRows(emps.map(e => ({
         employee_id: e.id,

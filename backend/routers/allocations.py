@@ -12,7 +12,7 @@ from models.employee import Employee
 from models.site import Site
 from models.zone import Zone, Region, ZoneManager
 from models.allocation import EmployeeSiteAllocation, GuardTransfer
-from models.enums import AvailabilityStatus, UserRole
+from models.enums import AvailabilityStatus, UserRole, ACTIVE_EMPLOYMENT_STATUSES
 from utils.auth import get_token_data
 
 router = APIRouter(prefix="/allocations", tags=["Allocations"])
@@ -221,6 +221,8 @@ async def get_available_guards(
     query = select(Employee).where(
         Employee.org_id == org_id,
         Employee.availability_status == AvailabilityStatus.AVAILABLE,
+        # Former employees never appear in selectors.
+        Employee.employment_status.in_(ACTIVE_EMPLOYMENT_STATUSES),
     )
 
     if search:
