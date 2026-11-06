@@ -1,5 +1,5 @@
 ---
-last_updated: 2026-11-03
+last_updated: 2026-11-05
 status: PROVISIONAL. Derived from the code analysis; the owner has not yet given priorities. Sizes: S (hours), M (days), L (week+).
 ---
 
@@ -37,3 +37,11 @@ When the owner sets priorities, reorder this file; `/next-improvement` follows i
 | 16 | Frontend lint + tests + error boundary; code-splitting (1 MB bundle) | M | KNOWN_ISSUES Testing |
 | 17 | Remove dead code (`assets.py`, CRA leftovers, Mongo-era files, stale `backend/*.md`) | S | KNOWN_ISSUES Dead code |
 | 18 | Payments UI, approval workflows, events module | L | KI-30, KI-31, KI-34 |
+
+## Individual asset tracking (owner-requested, 4 phases)
+| Phase | Item | Status |
+|---|---|---|
+| 1 | Region codes, per-region stores, unit registration/replacement/write-off, count-flow 409 for individual items | **Implemented locally 2026-11-05/06** (backend + frontend; migration `c9e1a3b5d7f2` not on Neon; UI not click-tested in a browser) |
+| 2 | Issue/return/lose/abscond units to employees and sites; guard-kit handling for individual items (KI-50) | Not started |
+| 3 | Label printing | Not started |
+| 4 | Reports, store/inventory totals that include units (KI-49), existing-stock migration, scanning | Not started |

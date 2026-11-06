@@ -1,5 +1,5 @@
 ---
-last_updated: 2026-11-03
+last_updated: 2026-11-05
 generated_by: codebase analysis
 status: auto-generated — keep in sync when making changes
 ---
@@ -26,7 +26,7 @@ Quick facts:
 - Backend: FastAPI + SQLAlchemy **async** (`AsyncSession`, `await db.execute(select(...))`).
 - Frontend: React 19 + Vite, `.js` files contain JSX, `@/` alias = `src/`.
 - All API routes live under `/api`; collection routes have **no trailing slash** (`redirect_slashes=False`).
-- Migrations: Alembic in `backend/alembic/versions/`, hand-written, current head `b8d2f0a4c6e1`.
+- Migrations: Alembic in `backend/alembic/versions/`, hand-written, current head `c9e1a3b5d7f2`.
 
 ## Key Patterns to Follow
 
@@ -294,6 +294,10 @@ Always go through `@/lib/api` (it attaches the token and handles 401/5xx). Don't
   `services.storage_service.storage_service` (`get_view_url`, `get_signed_url`, `get_download_url`).
 - **Per-row queries or per-row URL signing in list endpoints** (N+1). Batch with `IN (...)`. On Cloud Run
   without a key file, each signed URL triggers a credentials refresh network call.
+- **Generating asset unit serials with `max()+1`** or touching count fields for `tracking_mode = 'individual'` items.
+  Serials come from `utils.asset_units.allocate_serial_block` (one atomic upsert); count flows must call `ensure_count_based`.
+  Remember `get_zone_ids_for_user` returns `None` (full access) for `site_manager`: new endpoints must deny that role
+  explicitly (`require_read_role` / `require_write_role`), not rely on zone scoping.
 - **Relying on `return_status` for "is this issuance still out"** — use
   `quantity_returned < quantity_issued`.
 - **Raw SQL against enum columns with lowercase literals** — most native enums store UPPERCASE names.

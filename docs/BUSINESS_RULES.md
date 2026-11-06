@@ -1,5 +1,5 @@
 ---
-last_updated: 2026-11-03
+last_updated: 2026-11-05
 generated_by: codebase analysis
 status: auto-generated — keep in sync when making changes
 ---
@@ -173,7 +173,9 @@ Allocations:
 Files: `backend/routers/inventory.py`, `issuances.py`, `guard_kit.py`, `asset_types.py`, `store.py`,
 `write_offs.py`, and the asset endpoints in `employees.py`
 
-- **One central store per org** (seeded; no create endpoint). Items belong to that store.
+- **Stores**: one store per region plus at most one optional central store with no region (the seeded/legacy store is the
+  central one). Created and edited via `/api/stores` by admin/director/hr; zone managers read stores of their zones only.
+  Count-based items belong to a single store (default: the oldest); the legacy `/store` endpoints work on the oldest store.
 - Stock arithmetic per item: `current_count` = owned units (incl. issued), `issued_count` = units out,
   `available = current_count − issued_count`, `written_off_count` cumulative,
   `total_value = unit_cost × current_count`.
@@ -199,6 +201,30 @@ Files: `backend/routers/inventory.py`, `issuances.py`, `guard_kit.py`, `asset_ty
   issuances API; `return_status in (pending, partially_returned)` in employee asset APIs).
 - **Guard kit**: org-wide list of inventory items every guard should hold, each `is_required` or optional;
   an item can appear once. Manage: admin/director/hr; delete: admin/director.
+
+#### Individual asset tracking (Phase 1: registration only)
+Files: `routers/asset_units.py`, `routers/stores.py`, `utils/asset_units.py`. Issuing/returning units, label printing, reports and
+scanning are later phases (KI-49, KI-50).
+- **Tracking mode**: an item is `bulk` (default; all rules above unchanged) or `individual`. An item may become `individual` only with
+  `current_count = 0`, `issued_count = 0`, no issuance history and a `short_code` (409); it cannot go back to `bulk` once it has units.
+  For individual items receive / issue / return / write-off / adjust return **409**; their count fields stay 0.
+- **Codes**: `SHORT-REGION-0001`: item `short_code` (2–4 letters, unique per org) + series region code (2–4 letters, unique per org,
+  from `regions.region_code`) + serial, 4 digits growing to 5 after 9999. Both codes are immutable once any unit uses them and a used
+  series code is never reassigned.
+- **Series region** = the receiving store's region; a regionless (central) store requires the series region chosen at registration
+  (it must be an existing region code). A store whose region has no code cannot receive units until the code is set.
+- **Registration**: `POST /asset-units/register` creates N units in one transaction and returns their codes. Serials come from one atomic
+  counter upsert per (item, series), so parallel registrations never collide and there are no gaps; never max+1.
+- **One live unit per code per org** (DB partial unique index): a code is free again only when its unit is `written_off`.
+- **Statuses**: in_store, issued, damaged, lost, absconded, written_off. In Phase 1 the only transition is `in_store`/`damaged` → `written_off`
+  (admin/director/hr, reason of at least 10 characters, holder cleared, event written, count fields untouched). Issued, lost and absconded
+  units cannot be written off yet.
+- **Replacement**: `POST /asset-units/{id}/replace` registers a new physical unit that reuses a written-off unit's exact code
+  (`generation + 1`, `replaces_unit_id` set). Refused unless the old unit is `written_off`, the newest generation, and not already replaced.
+  History (events, replacement chain) is keyed on the unit id, never the code.
+- **Totals**: store/inventory totals and dashboards exclude units until Phase 4; use `GET /asset-units/summary` for per-store, per-status counts.
+- **Access**: write = admin/director/hr; zone_manager read-only for stores/units whose store region is in their zones (the central store is
+  outside every zone); site_manager has no access.
 
 ### Payroll
 File: `backend/routers/payrolls.py`

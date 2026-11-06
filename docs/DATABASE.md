@@ -1,5 +1,5 @@
 ---
-last_updated: 2026-11-04
+last_updated: 2026-11-05
 generated_by: codebase analysis
 status: auto-generated — keep in sync when making changes
 ---
@@ -355,9 +355,12 @@ zone. It does **not** grant any access — access scoping uses `user_zone_assign
 ### regions
 File: `backend/models/zone.py`
 Columns: `zone_id: UUID NOT NULL` FK→zones.id (**RESTRICT**) indexed; `region_name: String NOT NULL`;
+`region_code: String(4) NULL` (2-4 uppercase letters, CHECK `ck_regions_region_code`; added in `c9e1a3b5d7f2`);
 `notes: Text NULL`; `status: VARCHAR enum region_status NOT NULL default ACTIVE`.
 Relationships: zone, employees, sites, transfers_from.
-Indexes: `ix_regions_org_id`, `ix_regions_zone_id`.
+Indexes: `ix_regions_org_id`, `ix_regions_zone_id`, partial unique `uq_regions_org_region_code (org_id, region_code) WHERE region_code IS NOT NULL`.
+Notes: `region_code` is the series part of asset unit codes. API rules: set/changed by admin/director/hr only, immutable once any
+`asset_units`/`asset_unit_counters` row uses it, never reusable by another region.
 Notes: a region belongs to exactly one zone at a time; moving it (transfer) moves all its employees
 and sites to the new zone implicitly. Existing `daily_logs.zone_id`, `employee_site_allocations.zone_id`
 and `payrolls.zone_id` are snapshots and are **not** updated on transfer.
@@ -451,19 +454,63 @@ Notes: delete blocked while any inventory item references the type.
 ### stores
 Columns: `store_name: String NOT NULL`; `location, address, phone, notes: String NULL`;
 `manager_id: UUID NULL` FK→employees.id (SET NULL); `status: String NOT NULL default 'active'`.
-Indexes: `ix_stores_org_id`.
-Notes: **one store per org** by convention — every endpoint uses `SELECT … WHERE org_id LIMIT 1`.
-Created only by the seed script (no create endpoint).
+`region_id: UUID NULL` FK→regions.id (**RESTRICT**) indexed (added in `c9e1a3b5d7f2`; NULL = central store).
+Indexes: `ix_stores_org_id`, `ix_stores_region_id`, partial unique `uq_stores_org_region (org_id, region_id) WHERE region_id IS NOT NULL`.
+Notes: since `c9e1a3b5d7f2` an org can have **one store per region plus one optional central store (no region)**. "One
+central store" is enforced by the API only (409), not by a DB index, because existing data was not known to satisfy it.
+The seeded/legacy store has `region_id NULL` = the central store. The legacy singleton endpoints (`/store`,
+`inventory` create without `store_id`) pick the **oldest** store (`ORDER BY created_at, id`). Stores are created and
+edited through `/api/stores` (seed script no longer the only path, KI-38 closed). A store's zone is `regions.zone_id`;
+a regionless store is outside every zone.
 
 ### inventory_items
 Columns: `store_id` FK→stores.id (CASCADE) indexed; `asset_type_id` FK→asset_types.id (**RESTRICT**)
 indexed; `item_name: String NOT NULL`; `description: String NULL`; `unit_cost: Float NULL`;
 `current_count: Integer NOT NULL default 0`; `issued_count: Integer NOT NULL default 0`;
 `written_off_count: Integer NOT NULL default 0`; `notes: Text NULL`;
-`status: String NOT NULL default 'active'` (active | inactive).
-Indexes: `ix_inventory_items_org_id`, `_store_id`, `_asset_type_id`.
+`status: String NOT NULL default 'active'` (active | inactive);
+`short_code: String(4) NULL` (2-4 uppercase letters, CHECK `ck_inventory_items_short_code`);
+`tracking_mode: String NOT NULL server_default 'bulk'` (`individual` | `bulk`, CHECK `ck_inventory_items_tracking_mode`).
+Indexes: `ix_inventory_items_org_id`, `_store_id`, `_asset_type_id`, partial unique
+`uq_inventory_items_org_short_code (org_id, short_code) WHERE short_code IS NOT NULL`.
 Notes: stock model — `current_count` = units owned (including those issued out);
 `available = current_count − issued_count`; `total_value = unit_cost × current_count`.
+`short_code`/`tracking_mode` were added in `c9e1a3b5d7f2`. `inventory_items` is per store, so `short_code` uniqueness is a
+partial unique index (one catalog row per code); for an individual item `store_id` is only the row's original owner,
+the location of each unit is `asset_units.store_id`. **Individual items keep their count fields at 0**; store and
+inventory totals exclude units until Phase 4 (KI-49).
+
+### asset_units
+File: `backend/models/inventory.py` (migration `c9e1a3b5d7f2`). One physical, individually tracked unit.
+Columns: base columns (`id`, `org_id`, `created_at`, `updated_at`, `created_by`); `item_id` FK→inventory_items.id (**RESTRICT**)
+indexed; `store_id` FK→stores.id (**RESTRICT**) indexed; `series_region_code: String(4) NOT NULL`; `unit_code: String NOT NULL`
+(`SHORT-REGION-0001`, 4-digit serial growing to 5 after 9999); `serial_no: Integer NOT NULL` (numeric part of the code);
+`status: String NOT NULL default 'in_store'` (in_store | issued | damaged | lost | absconded | written_off, CHECK
+`ck_asset_units_status`); `condition: String NOT NULL default 'good'` (good | fair | poor, validated in the API);
+`holder_type: String NULL` (employee | site), `holder_id: UUID NULL` (no FK, polymorphic; always NULL in Phase 1);
+`size, manufacturer_serial: String NULL`; `purchase_date: Date NULL`; `unit_cost: Numeric(14,2) NULL`;
+`replaces_unit_id: UUID NULL` self-FK (**RESTRICT**); `generation: Integer NOT NULL default 1` (CHECK `>= 1`).
+Indexes/constraints: `ix_asset_units_org_id/_item_id/_store_id/_status`, `ix_asset_units_holder (holder_type, holder_id)`,
+**partial unique `uq_asset_units_org_code_live (org_id, unit_code) WHERE status <> 'written_off'`** (one live unit per code),
+`uq_asset_units_org_code_generation (org_id, unit_code, generation)`, partial unique `uq_asset_units_replaces (replaces_unit_id)
+WHERE NOT NULL` (a unit is replaced only once).
+Notes: a written-off unit's code can be reused by a replacement (same code, `generation + 1`, `replaces_unit_id` set).
+**History keys on `asset_units.id`, never on `unit_code`.** Rows are never deleted.
+
+### asset_unit_counters
+Columns: composite PK `(org_id, item_id, region_code)`; `item_id` FK→inventory_items.id (RESTRICT); `last_serial: BigInteger NOT NULL
+default 0`; `updated_at`.
+Notes: serials are allocated by **one atomic statement** (`INSERT … ON CONFLICT (org_id,item_id,region_code) DO UPDATE SET
+last_serial = last_serial + :n RETURNING last_serial`, see `utils/asset_units.allocate_serial_block`). Never max+1. The row
+lock serializes concurrent registrations of the same series until commit; a rollback rolls the counter back (no gaps).
+Replacements do not touch the counter.
+
+### asset_unit_events
+Columns: `id`, `org_id` (indexed), `unit_id` FK→asset_units.id (RESTRICT, indexed), `event_type: String NOT NULL`
+(registered | replacement_registered | replaced | written_off in Phase 1), `from_status, to_status: String NULL`,
+`holder_type, holder_id` (snapshot), `store_id` FK→stores.id (RESTRICT) NULL, `actor_id` FK→users.id (SET NULL) NULL,
+`notes: Text NULL`, `created_at` (default now()).
+Notes: append-only history (no `updated_at`).
 
 ### inventory_transactions
 Columns: `item_id` FK→inventory_items.id (CASCADE) indexed; `transaction_type: String NOT NULL`
@@ -600,11 +647,12 @@ chronological — follow `down_revision`.
 | 21 | `b94c3a7e102d` | `add_issuance_filter_indexes` | 2026-09-29 | Adds recipient, item/return-status, and issue-date indexes on inventory_issuances. **Applied to Neon.** |
 | 22 | `289a5091ff2e` | `add_employee_type` | — | Adds required guard/staff enum, guard default, index, and job-title backfill. Verified applied on 2026-11-03. |
 | 23 | `a7c1e9d3b5f2` | `add_employee_status_history` | 2026-11-03 | Creates `employee_status_history` (+3 indexes) and back-fills one "Initial record (backfill)" row per employee (idempotent). **Verified upgrade → downgrade -1 → upgrade on the Docker DB.** |
-| 24 | `b8d2f0a4c6e1` | `add_user_site_assignments` | 2026-11-03 | Adds `SITE_MANAGER` to `user_role`, `roles.role_slug`, and `user_site_assignments`. **Current head; verified upgrade → downgrade -1 → upgrade on the Docker DB. Not yet applied to Neon.** |
+| 24 | `b8d2f0a4c6e1` | `add_user_site_assignments` | 2026-11-03 | Adds `SITE_MANAGER` to `user_role`, `roles.role_slug`, and `user_site_assignments`. Verified upgrade → downgrade -1 → upgrade on the Docker DB. Production verified at this head on 2026-11-04. |
+| 25 | `c9e1a3b5d7f2` | `individual_asset_units` | 2026-11-05 | Individual asset tracking Phase 1 (expand-only): `regions.region_code`, `stores.region_id`, `inventory_items.short_code` + `tracking_mode` (default `bulk`), tables `asset_units`, `asset_unit_counters`, `asset_unit_events`, with the partial unique indexes and CHECKs described above. **Current head; verified upgrade → downgrade -1 → upgrade on the Docker DB. Not yet applied to Neon.** |
 
 Chain: `fc6820b147d4 → a1b2c3d4e5f6 → b9f3b1c2d4e5 → c1d2e3f4a5b6 → d2e3f4a5b6c7 → e4f5a6b7c8d9 →
 e3f4a5b6c7d8 → f1a2b3c4d5e6 → a2b3c4d5e6f7 → b3c4d5e6f7a8 → c4d5e6f7a8b9 → d5e6f7a8b9c0 →
-f2a3b4c5d6e7 → g3b4c5d6e7f8 → h4c5d6e7f8a9 → i5d6e7f8a9b0 → j6e7f8a9b0c1 → k7f8a9b0c1d2 → fd2e9b24cce8 → a83b2f6d901c → b94c3a7e102d → 289a5091ff2e → a7c1e9d3b5f2 → b8d2f0a4c6e1`.
+f2a3b4c5d6e7 → g3b4c5d6e7f8 → h4c5d6e7f8a9 → i5d6e7f8a9b0 → j6e7f8a9b0c1 → k7f8a9b0c1d2 → fd2e9b24cce8 → a83b2f6d901c → b94c3a7e102d → 289a5091ff2e → a7c1e9d3b5f2 → b8d2f0a4c6e1 → c9e1a3b5d7f2`.
 
 Migration-writing conventions observed in this repo:
 - Hand-written (not autogenerated) migrations with explicit revision ids.
@@ -636,4 +684,16 @@ filtered total-count query and, for scoped roles, a zone-assignment lookup.
 - `roles.role_slug`: nullable String, indexed. Existing role records remain compatible. Startup seeds one system `site_manager` role per organization with the permissions from `middleware/permissions.py`. Existing roles still use inline authorization; the JSON is not a general permission engine.
 - `user_site_assignments` (`models/user_site_assignment.py`): base columns + `user_id UUID NOT NULL FK users ON DELETE CASCADE`, `site_id UUID NOT NULL FK sites ON DELETE CASCADE`, `assigned_date Date NOT NULL`, `status String NOT NULL DEFAULT active` with active/inactive check. Indexes: org_id, user_id, site_id, `(org_id, user_id, status)`. Replacements retain inactive history.
 - `events` (`models/event.py`): base columns + `site_id UUID NOT NULL FK sites ON DELETE CASCADE`, `title String(200) NOT NULL`, `description Text NOT NULL`, `event_date Date NOT NULL`, `status String NOT NULL DEFAULT open`. Indexes: org_id, site_id.
-- New head `b8d2f0a4c6e1_add_user_site_assignments`, following `a7c1e9d3b5f2`. Upgrade skips existing tables/role_slug and uses enum `ADD VALUE IF NOT EXISTS`. Production was verified at this head on 2026-11-04 before the GCP release; the release did not run migrations.
+- Head `b8d2f0a4c6e1_add_user_site_assignments`, following `a7c1e9d3b5f2`. Upgrade skips existing tables/role_slug and uses enum `ADD VALUE IF NOT EXISTS`. Production was verified at this head on 2026-11-04 before the GCP release; the release did not run migrations.
+
+### Individual asset tracking schema — migration c9e1a3b5d7f2 (2026-11-05)
+
+- Every constraint sits on a new nullable/defaulted column or a new table, so the upgrade cannot fail on existing production
+  rows. `inventory_items.tracking_mode` is added `NOT NULL DEFAULT 'bulk'` (constant default = metadata-only change).
+- Rollback = previous image on the new schema works (it ignores the new columns). Two caveats if a regional store has been created
+  first: the old `/store` and old item-create pick an arbitrary store (`LIMIT 1` without order), and the old region delete would hit
+  the `stores.region_id` RESTRICT FK (500, no data loss).
+- Optional pre-release check for the human (read-only): `SELECT org_id, count(*) FROM stores WHERE region_id IS NULL GROUP BY 1 HAVING count(*) > 1`
+  (the API assumes at most one central store per org; the migration does not require it).
+- Verified on the Docker DB: upgrade, `downgrade -1`, upgrade; `alembic heads` = one head; models match the migrated schema
+  (compare_metadata shows no Phase 1 differences).

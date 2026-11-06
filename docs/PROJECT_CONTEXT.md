@@ -25,7 +25,7 @@ it or ask Claude Code to read it. Do not guess.** Items marked "Unverified" are 
 | Default branch | `emergent` (also current). `main` is stale (19+ commits behind). |
 | Snapshot commit | `f7857e6` "feat: site manager role, events, employee status history; refresh docs" (2026-11-03) |
 | Git state at snapshot | Local `emergent` is 24 commits ahead of `origin/emergent`: **not pushed yet**. Production migration `b8d2f0a4c6e1` **not run** on Neon. |
-| Alembic head | `b8d2f0a4c6e1` (24 migration files, single linear chain) |
+| Alembic head | `c9e1a3b5d7f2` (25 migration files, single linear chain; `c9e1a3b5d7f2` individual asset tracking Phase 1 is local only, not run on Neon) |
 | Size | About 39 tables, 24 routers in `backend/routers/`, 39 page components in `frontend/src/pages/`. Endpoint count (about 151 before site-manager/events work) is Unverified now. |
 | Language of UI | English. No Swahili strings were found in the code. |
 
@@ -70,7 +70,7 @@ SecurityPro/
 │   ├── utils/auth.py          # JWT creation/decoding, get_token_data dependency
 │   ├── db/                    # session.py (async engine, loads backend/.env!), dependencies.py (get_db), base.py
 │   ├── alembic/versions/      # migrations; env.py also loads backend/.env
-│   ├── tests/                 # 5 offline/local test files + live-server integration tests
+│   ├── tests/                 # 7 offline/local test files (incl. test_asset_unit_rules, test_asset_units_db) + live-server integration tests
 │   ├── Dockerfile, cloudbuild.yaml, requirements.txt, requirements-prod.txt
 │   └── (legacy scripts: create_*.py, check_*.py, verify_*.py, full_reset_db.py: do not run)
 ├── frontend/
@@ -198,9 +198,9 @@ Run from the repo root in **Git Bash** on Windows. **Always** export the test DB
 | Install backend | `cd backend && pip install -r requirements.txt` (venv at `backend/venv`) | not verified (a clean install was never completed; CI install also unverified) |
 | Install frontend | `cd frontend && npm install` | not verified |
 | Migrate | `cd backend && venv/Scripts/alembic.exe upgrade head` | verified (full chain builds from scratch) |
-| Check single head | `venv/Scripts/alembic.exe heads` (must print only `b8d2f0a4c6e1`) | verified |
+| Check single head | `venv/Scripts/alembic.exe heads` (must print only `c9e1a3b5d7f2`) | verified |
 | Roll back one | `venv/Scripts/alembic.exe downgrade -1` then `upgrade head` | verified for the latest migration only |
-| Offline tests | `venv/Scripts/python.exe -m pytest tests/test_daily_logs_two_shift.py tests/test_daily_logs_list.py tests/test_issuance_filters.py tests/test_employee_status_history.py tests/test_site_manager_scope.py -q` | verified: 24 passed, 1 skipped (opt-in test) on 2026-11-03 |
+| Offline tests | `venv/Scripts/python.exe -m pytest tests/test_daily_logs_two_shift.py tests/test_daily_logs_list.py tests/test_issuance_filters.py tests/test_employee_status_history.py tests/test_site_manager_scope.py tests/test_asset_unit_rules.py tests/test_asset_units_db.py -q` | verified: 66 passed, 1 skipped (opt-in test) on 2026-11-06 |
 | Run backend | `venv/Scripts/python.exe -m uvicorn server:app --port 8000 --reload` (startup seeds the test DB) | verified |
 | Run frontend | `cd frontend && npm run dev` (Vite on :5173, API at `VITE_API_URL`, default http://localhost:8000) | verified |
 | Build frontend | `cd frontend && npm run build` (the only frontend check; there is no lint and no frontend tests) | verified |

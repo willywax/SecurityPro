@@ -1,5 +1,5 @@
 ---
-last_updated: 2026-11-04
+last_updated: 2026-11-06
 generated_by: codebase analysis
 status: auto-generated — keep in sync when making changes
 ---
@@ -38,10 +38,11 @@ backend-level.
 | `/sites` | `SiteList` | |
 | `/sites/new` | `SiteDetail` | create mode |
 | `/sites/:id` | `SiteDetail` | tabs: info, guards, daily-logs; deactivation workflow |
-| `/store` | `StorePage` | |
+| `/store` | `StorePage` | legacy singleton summary (oldest store); no longer in the sidebar |
+| `/stores` | `StoresPage` | one store per region + optional central store; create/edit for admin/director/hr, read-only for ZM |
 | `/inventory` | `InventoryList` | |
 | `/inventory/new` | `InventoryCreate` | |
-| `/inventory/:id` | `InventoryDetail` | modals: edit, receive, issue (site only), writeoff, adjust |
+| `/inventory/:id` | `InventoryDetail` | bulk items: modals edit, receive, issue (site only), writeoff, adjust. Individual items: count actions hidden, `ItemUnitsPanel` shown |
 | `/inventory/guard-kit` | `GuardKitPage` | static segment outranks `/inventory/:id` in RR v7 |
 | `/issuances` | `IssuancesPage` | |
 | `/write-offs` | `WriteOffRegister` | |
@@ -73,7 +74,7 @@ Not routed (dead): `pages/AssetList.js`, `pages/AssetDetail.js` (legacy `/assets
 
 Sidebar (`components/layout/Sidebar.js`) nav items and visibility:
 - Top: Dashboard, Employees, Clients, Sites, Zones*, Regions*, Allocations, Daily Logs, Reports.
-- "Assets" collapsible group: Store*, Inventory, Issuances, Write-off Register*, Asset Types*, Guard Kit*.
+- "Assets" collapsible group: Stores (read-only for ZM), Inventory, Issuances, Write-off Register*, Asset Types*, Guard Kit*.
 - Bottom: Payroll*, Invoices*; Users (only `admin`/`director`, via `USER_MANAGEMENT_ROLES`); Settings*.
 - `*` = hidden from `zone_manager`. All other roles see everything (the `allAccess` flag is `true` for all items).
 
@@ -210,6 +211,11 @@ There is no `usePermission` hook; role checks are inline (`user?.role === 'zone_
 - `components/employees/ProfileCompletionWidget.jsx` — circular progress + expandable 8-section
   breakdown; exports `SECTION_TAB_MAP`, `getTabCompletionPercent`, `TabStatusIcon` used by EmployeeDetail
   tab headers.
+- `components/inventory/ItemUnitsPanel.jsx` — Units tab of an individually tracked item (used by InventoryDetail): per-store
+  × status table from `GET /asset-units/summary`, paginated unit list with status/code search, and (admin/director/hr only)
+  Register units (shows the new codes with a copy button), Write off (reason ≥ 10 chars), Replace, and a per-unit History
+  modal (events). Query keys: `['asset-units', 'summary', itemId]`, `['asset-units', 'list', params]`, `['asset-unit', id]`;
+  every mutation invalidates `['asset-units']`, `['asset-unit']`, `['stores']`, `['inventory']`.
 - `components/ProtectedRoute.js`.
 
 ### Forms
@@ -284,10 +290,11 @@ There is no `usePermission` hook; role checks are inline (`user?.role === 'zone_
 | `ClientDetail` | `/clients/new`, `/clients/:id` | View/edit client; sites table with summary counts and "Add Site" (`/sites/new?client_id=`) | `GET /clients/:id`, `GET /clients/:id/sites`, `POST/PUT/DELETE /clients` | RQ + local form |
 | `SiteList` | `/sites` | Paginated table; filters search/client/status/zone→region | `GET /sites`, `GET /clients`, `GET /zones`, `GET /regions` | RQ + URL filters |
 | `SiteDetail` | `/sites/new`, `/sites/:id` | Site form (client combobox with server search ≥2 chars, region select), tabs: info, guards (assign/transfer/remove), daily-logs; deactivation request/approve/reject/reactivate banners & modals | `GET /sites/:id`, `GET /clients?search`, `GET /regions`, `GET /allocations/sites/:id/guards`, `GET /allocations/available-guards`, `GET /sites?page_size=200`, `GET /daily-logs/sites/:id`, site + allocation mutations | RQ + local |
-| `StorePage` | `/store` | Store info + summary totals; edit form | `GET/PATCH /store` | RQ |
-| `InventoryList` | `/inventory` | Items table with counts/value; filter by type/status; "Add" hidden for ZM | `GET /inventory`, `GET /asset-types` | RQ + URL filters |
-| `InventoryCreate` | `/inventory/new` | New item form incl. inline "new asset type" | `GET/POST /asset-types`, `POST /inventory` | RQ + local |
-| `InventoryDetail` | `/inventory/:id` | Item stats, transactions ledger, issuances list; modals edit/receive/issue-to-site/write-off/adjust (all hidden for ZM) | `GET /inventory/:id`, `/transactions`, `/issuances`, `GET /sites`, `POST /issuances`, `POST /inventory/:id/{receive,write-off,adjust}`, `PATCH` | RQ + local |
+| `StorePage` | `/store` | Legacy: oldest store info + summary totals; edit form | `GET/PATCH /store` | RQ |
+| `StoresPage` | `/stores` | Stores table (region + code, tracked-unit count, status); add/edit form with region select (taken regions and a second central store are disabled). Write actions only for admin/director/hr; ZM sees only stores of their zones | `GET/POST /stores`, `PATCH /stores/:id`, `GET /regions` | RQ (`['stores']`) + local |
+| `InventoryList` | `/inventory` | Items table with counts/value; filter by type/status; "Add" hidden for ZM; "Individual · CODE" badge on individually tracked items (their counts exclude units, KI-49) | `GET /inventory`, `GET /asset-types` | RQ + URL filters |
+| `InventoryCreate` | `/inventory/new` | New item form incl. inline "new asset type"; admin/director/hr also get Tracking (bulk/individual), short code and (when >1 store) store select. Individual needs a short code and starts at 0 stock | `GET/POST /asset-types`, `GET /stores`, `POST /inventory` | RQ + local |
+| `InventoryDetail` | `/inventory/:id` | Item stats, transactions ledger, issuances list; modals edit/receive/issue-to-site/write-off/adjust (all hidden for ZM). Edit also changes tracking mode and short code (admin/director/hr). **Individually tracked items** hide the count actions, stats and ledger tabs and show `ItemUnitsPanel` | `GET /inventory/:id`, `/transactions`, `/issuances`, `GET /sites`, `POST /issuances`, `POST /inventory/:id/{receive,write-off,adjust}`, `PATCH` | RQ + local |
 | `IssuancesPage` | `/issuances` | Paginated issuance list with status/type filters, overdue flag, return modal | `GET /issuances/paginated`, `POST /issuances/:id/return` | RQ (`placeholderData`) + URL filters |
 | `WriteOffRegister` | `/write-offs` | Write-off table with total value; filters reason/date range | `GET /write-offs` | RQ + URL filters |
 | `AssetTypesPage` | `/asset-types` | CRUD table for asset types | `/asset-types` CRUD | RQ |
@@ -301,7 +308,7 @@ There is no `usePermission` hook; role checks are inline (`user?.role === 'zone_
 | `ZoneList` | `/zones` | Zones table with counts and managers; status filter | `GET /zones` | RQ + URL filters |
 | `ZoneDetail` | `/zones/new`, `/zones/:id` | Zone form, regions list, zone managers (employees titled "Zone Manager") | `/zones` CRUD, `/zones/:id/managers`, `GET /regions?zone_id`, `GET /employees` | RQ |
 | `RegionList` | `/regions` | Regions table; filters zone/status | `GET /regions`, `GET /zones` | RQ + URL filters |
-| `RegionDetail` | `/regions/new`, `/regions/:id` | Region form, employees/sites lists, transfer history, "Transfer Region to Another Zone" | `/regions` CRUD, `POST /regions/:id/transfer`, `GET /zones` | RQ |
+| `RegionDetail` | `/regions/new`, `/regions/:id` | Region form (incl. **Region Code**, 2-4 letters, uppercased client-side, omitted when empty; locked by the server once units exist), employees/sites lists, transfer history, "Transfer Region to Another Zone" | `/regions` CRUD, `POST /regions/:id/transfer`, `GET /zones` | RQ |
 | `UsersPage` | `/users` | Users table with search/role/status filters; create/edit dialog with role, linked employee (autocomplete of active employees not linked elsewhere), zone multi-select for zone_manager | `GET /users?page_size=100`, `POST/PUT /users`, `GET/POST /users/:id/zones`, `GET /employees`, `GET /zones` | RQ + local |
 | `AllocationsPage` | `/allocations` | Pick a zone → per-site guard lists and counts; available guards panel | `GET /zones`, `GET /allocations/zones/:id/overview`, `GET /allocations/available-guards` | RQ + URL filter |
 | `DailyLogsPage` | `/daily-logs` | Card list of logs (site, zone, date, morning/evening ✓/✗, present/total, incidents, submitter, "Complete Log"); filters status/zone(full-access only)/site/date range | `GET /daily-logs` (unpaginated), `GET /zones`, `GET /sites` | RQ + URL filters |
@@ -334,7 +341,9 @@ There is no `usePermission` hook; role checks are inline (`user?.role === 'zone_
 | `serviceFactory.js` | `createCrudService(resource, listKey)` |
 | `siteService.js` | CRUD `/sites` (factory), `POST /sites/:id/request-deactivation`, `/approve-deactivation`, `/reject-deactivation`, `/reactivate` |
 | `storageService.js` | `POST/GET/DELETE /employees/:id/photo`, `GET/POST /employees/:id/documents`, `DELETE /employees/:id/documents/:docId`, `GET /files/signed-url` |
-| `storeService.js` | `GET /store`, `PATCH /store` |
+| `storeService.js` | `GET /store`, `PATCH /store` (legacy singleton) |
+| `storesService.js` | `GET/POST /stores`, `GET/PATCH /stores/:id` |
+| `assetUnitService.js` | `GET /asset-units`, `GET /asset-units/summary`, `GET /asset-units/:id`, `POST /asset-units/register`, `POST /asset-units/:id/replace`, `POST /asset-units/:id/write-off` |
 | `userService.js` | CRUD `/users` (factory), `GET/POST /users/:id/zones` |
 | `writeOffService.js` | `GET /write-offs` |
 | `zoneService.js` | `GET /zones?status_filter`, `GET/PUT/DELETE /zones/:id`, `POST /zones`, `POST /zones/:id/managers`, `DELETE /zones/:id/managers/:managerId` |

@@ -1,5 +1,5 @@
 ---
-last_updated: 2026-11-03
+last_updated: 2026-11-05
 generated_by: codebase analysis
 status: auto-generated — keep in sync when making changes
 ---
@@ -99,6 +99,7 @@ table reflects what the backend actually enforces.
 | Zones: list | ✅ | ✅ | ✅ | 🔒 | zones.py |
 | Zones: create/detail/update/delete, managers | ✅ | ✅ | ✅ | ✅ (UI-hidden) | none |
 | Regions: all | ✅ | ✅ | ✅ | ✅ (not scoped, UI-hidden) | none |
+| Regions: set/change `region_code` | ✅ | ✅ | ✅ | ❌ | `WRITE_ROLES` in `regions._set_region_code` |
 | Allocations: allocate / deallocate | ✅ | ✅ | ✅ | 🔒 (site's zone) | `_check_zone_access` |
 | Allocations: transfer | ✅ | ✅ | ✅ | 🔒 (both sites' zones) | inline |
 | Allocations: read endpoints (available guards, site guards, history, transfers, zone overview) | ✅ | ✅ | ✅ | ✅ (not scoped) | none |
@@ -108,7 +109,12 @@ table reflects what the backend actually enforces.
 | Reports: contract-expiry counts | ✅ | ✅ | ✅ | ✅ (not scoped) | none |
 | Payroll: all | ✅ | ✅ | ✅ | ✅ (UI-hidden) | none |
 | Invoices & payments: all | ✅ | ✅ | ✅ | ✅ (UI-hidden) | none |
-| Store, asset types, inventory CRUD/receive/write-off/adjust | ✅ | ✅ | ✅ | ✅ (edit buttons UI-hidden for ZM) | none |
+| Legacy `/store`, asset types, inventory CRUD/receive/write-off/adjust | ✅ | ✅ | ✅ | ✅ (edit buttons UI-hidden for ZM) | none |
+| Inventory: set `short_code` / `tracking_mode` (create or update) | ✅ | ✅ | ✅ | ❌ | inline `WRITE_ROLES` |
+| Stores `/stores`: list / detail | ✅ | ✅ | ✅ | 🔒 (store's region in ZM zones; the central store is hidden) | `require_read_role` + `store_scope` |
+| Stores: create / update | ✅ | ✅ | ✅ | ❌ | `require_write_role` |
+| Asset units: list / detail / summary | ✅ | ✅ | ✅ | 🔒 (unit's store in ZM zones) | `require_read_role` + `store_scope` |
+| Asset units: register / replace / write-off | ✅ | ✅ | ✅ | ❌ | `require_write_role` |
 | Issuances: `POST /issuances` | ✅ | ✅ | ✅ | 🔒 employee-type only, employee in ZM zones | inline |
 | Issuances: list | ✅ | ✅ | ✅ | 🔒 assigned zones | zone_scope helper |
 | Issuances: return | ✅ | ✅ | ✅ | ✅ (not scoped) | none |
@@ -120,8 +126,8 @@ table reflects what the backend actually enforces.
 | Files: signed URL | ✅ | ✅ | ✅ | ✅ (org-checked, not zone-scoped) | path must belong to org |
 
 Frontend nav visibility (`components/layout/Sidebar.js`): zone managers see Dashboard, Employees,
-Clients, Sites, Allocations, Daily Logs, Reports, and Assets → Inventory + Issuances only. They do not
-see Zones, Regions, Payroll, Invoices, Settings, Store, Write-offs, Asset Types, Guard Kit. Users nav
+Clients, Sites, Allocations, Daily Logs, Reports, and Assets → Stores (read-only) + Inventory + Issuances only. They do not
+see Zones, Regions, Payroll, Invoices, Settings, Write-offs, Asset Types, Guard Kit. Users nav
 shows for `admin`/`director` only. **Routes themselves are not role-guarded** — `ProtectedRoute` only
 checks that a token exists.
 
@@ -509,14 +515,18 @@ DELETE /api/zones/{zone_id}/managers/{manager_id} → hard delete → `{message}
 ### Regions
 Base: `/api/regions` · File: `backend/routers/regions.py`
 
-RegionResponse: `{id, zone_id, zone_name, region_name, notes, status, created_at, employee_count, site_count, employees: [{id, employee_id, full_name, job_title}], sites: [{id, site_id, site_name, status}], transfer_history: [{id, from_zone_id, from_zone_name, to_zone_id, to_zone_name, transferred_date, notes, created_at}]}` (lists populated only on detail/update/transfer)
+RegionResponse: `{id, zone_id, zone_name, region_name, region_code, notes, status, created_at, employee_count, site_count, employees: [{id, employee_id, full_name, job_title}], sites: [{id, site_id, site_name, status}], transfer_history: [{id, from_zone_id, from_zone_name, to_zone_id, to_zone_name, transferred_date, notes, created_at}]}` (lists populated only on detail/update/transfer)
 
 GET /api/regions/test — **Auth: none.** Debug endpoint → `{message: "Regions router is working"}`.
 GET /api/regions — Params `zone_id`, `status_filter` → `[RegionResponse]` (not zone-scoped)
-POST /api/regions — Body `{zone_id, region_name, notes?, status=active}` → 201 (zone must be in org)
+POST /api/regions — Body `{zone_id, region_name, region_code?, notes?, status=active}` → 201 (zone must be in org)
 GET /api/regions/{region_id} → RegionResponse with lists
-PUT /api/regions/{region_id} — Body `{region_name?, notes?, status?}` (zone cannot be changed here) → RegionResponse
-DELETE /api/regions/{region_id} → 400 if any employees or sites reference it.
+PUT /api/regions/{region_id} — Body `{region_name?, region_code?, notes?, status?}` (zone cannot be changed here) → RegionResponse
+DELETE /api/regions/{region_id} → 400 if any employees, sites or stores reference it.
+
+`region_code` (POST/PUT): trimmed and uppercased, must be 2–4 letters (400); only admin/director/hr may send it (403); unique per org (409);
+409 when changing it after any asset unit or counter uses the old code, or when the new code was ever used as a unit series.
+Sending the same code is a no-op. A code cannot be cleared (the endpoint uses `exclude_none`, KI-51).
 
 POST /api/regions/{region_id}/transfer
   Body: `{new_zone_id, notes?}`
@@ -666,17 +676,33 @@ Base: `/api/store` · File: `backend/routers/store.py`
 
 GET /api/store → `{id, org_id, store_name, location, address, manager_id, manager_name, phone, notes, status, created_at, total_item_types, total_units, total_issued, total_value}` (404 "Store not found" if not seeded). Totals over **active** items.
 PATCH /api/store — Body `{store_name?, location?, address?, manager_id?, phone?, notes?, status?}` → same shape.
+Legacy singleton: both operate on the **oldest** store of the org (`ORDER BY created_at, id`). Prefer `/api/stores` below.
+
+### Stores (one per region + optional central)
+Base: `/api/stores` · File: `backend/routers/stores.py` · Auth: admin/director/hr read+write, zone_manager read-only (🔒), site_manager 403.
+
+StoreOut: `{id, org_id, store_name, region_id, region_name, region_code, zone_id, manager_id, manager_name, location, address, phone, notes, status, unit_count, created_at}`
+
+GET /api/stores — Params `status_filter?`, `region_id?` → `[StoreOut]`. Zone managers get only stores whose region is in their zones (the central store, which has no region, is never returned); no zones → `[]`.
+POST /api/stores — Body `{store_name, region_id?, manager_id?, location?, address?, phone?, notes?}` → 201. 404 unknown region/manager; 409 if the region already has a store, or if `region_id` is null and a central store exists.
+GET /api/stores/{store_id} → StoreOut (403 outside the zone manager's zones, 404 other org).
+PATCH /api/stores/{store_id} — Body any of the create fields plus `status` (`active|inactive`); `region_id: null` makes it the central store. 409 when changing `region_id` while the store holds units, or when the target region/central slot is taken. No DELETE (use `status`).
 
 ### Inventory
 Base: `/api/inventory` · File: `backend/routers/inventory.py`
 
-ItemResponse: `{id, org_id, store_id, asset_type_id, asset_type_name, item_name, description, unit_cost, current_count, issued_count, available_count, written_off_count, total_value, notes, status, created_at}`
+ItemResponse: `{id, org_id, store_id, asset_type_id, asset_type_name, item_name, description, unit_cost, current_count, issued_count, available_count, written_off_count, total_value, notes, status, short_code, tracking_mode, created_at}`
+
+Individual tracking (`tracking_mode`): `bulk` (default, count-based, unchanged) or `individual` (units in `asset_units`; count fields stay 0 and
+are not updated by unit registration, KI-49). `receive`, `write-off`, `adjust`, `POST /issuances`, `POST /issuances/{id}/return` and
+`POST /employees/{id}/assets/issue` return **409** "tracked individually" for individual items. The employee assets overview
+(`available_inventory`) lists bulk items only.
 
 GET /api/inventory — Params `asset_type_id`, `status_filter` → `{items: [ItemResponse], total}` (not paginated)
-POST /api/inventory — Body `{asset_type_id, item_name, description?, unit_cost?, initial_count=0, notes?}` → 201; store must exist (404 "Store not configured"); `initial_count>0` writes a `receive` transaction ("Initial stock").
+POST /api/inventory — Body `{asset_type_id, item_name, description?, unit_cost?, initial_count=0, notes?, short_code?, tracking_mode="bulk", store_id?}` → 201; `store_id` defaults to the org's oldest store (404 "Store not configured" if none); `initial_count>0` writes a `receive` transaction ("Initial stock"). `short_code` is trimmed/uppercased, 2–4 letters (400), unique per org (409); `individual` requires a short code and `initial_count = 0` (400). Sending `short_code` or `individual` needs admin/director/hr (403).
 GET /api/inventory/{item_id} → ItemResponse
-PATCH /api/inventory/{item_id} — Body `{item_name?, description?, unit_cost?, notes?, status?}` (counts cannot be edited here)
-DELETE /api/inventory/{item_id} → 400 unless `current_count == 0 and issued_count == 0`.
+PATCH /api/inventory/{item_id} — Body `{item_name?, description?, unit_cost?, notes?, status?, short_code?, tracking_mode?}` (counts cannot be edited here). `short_code`/`tracking_mode` need admin/director/hr. 409 when: switching to `individual` with stock, issued units, any issuance history, or no short code; switching back to `bulk`, or changing `short_code`, once units exist; duplicate short code.
+DELETE /api/inventory/{item_id} → 400 unless `current_count == 0 and issued_count == 0`, and 400 if the item has registered units.
 
 POST /api/inventory/{item_id}/receive
   Body: `{quantity>0, unit_cost?, transaction_date, supplier?, notes?}`
@@ -692,6 +718,29 @@ POST /api/inventory/{item_id}/adjust
 
 GET /api/inventory/{item_id}/transactions → `[{id, item_id, transaction_type, quantity, direction, reference_type, reference_name, transaction_date, notes, created_at}]`
 GET /api/inventory/{item_id}/issuances — Params `status_filter` → list of issuance dicts.
+
+### Asset Units (individually tracked)
+Base: `/api/asset-units` · File: `backend/routers/asset_units.py` · Auth: admin/director/hr read+write, zone_manager read-only (🔒 unit's store in their zones; central store units hidden), site_manager 403, other org 404. Static paths (`/register`, `/summary`) precede `/{unit_id}`.
+
+UnitOut: `{id, org_id, item_id, item_name, short_code, store_id, store_name, series_region_code, unit_code, serial_no, status, condition, holder_type, holder_id, size, manufacturer_serial, purchase_date, unit_cost, replaces_unit_id, generation, created_at, events: [{id, event_type, from_status, to_status, holder_type, holder_id, store_id, actor_id, actor_name, notes, created_at}]}` (`events` only on detail, replace and write-off responses)
+
+POST /api/asset-units/register
+  Body: `{item_id, store_id, quantity (1..500), series_region_code?, condition="good" (good|fair|poor), size?, unit_cost?, purchase_date?, manufacturer_serials? (one per unit), notes?}`
+  Returns: 201 `{units: [UnitOut], codes: ["RIF-DSM-0001", …]}` — N units, N `registered` events and the counter update in **one transaction**.
+  Rules: item must be `individual`, active, with a short code (409); store active (409). Series = the store's region code (409 if the region has no code; 400 if `series_region_code` disagrees). A regionless (central) store requires `series_region_code`, which must match an existing region code (400). Serials are allocated atomically (`asset_unit_counters`), so concurrent registrations never collide. Count fields are not touched. Codes grow to five digits after 9999.
+
+GET /api/asset-units/summary — Params `item_id?` → `{rows: [{store_id, store_name, region_code, status, count}], totals_by_status: {status: n}, total}` (grouped by store and status, scoped like the list).
+GET /api/asset-units — Params `item_id`, `store_id`, `status_filter`, `search` (unit code or manufacturer serial), `page=1`, `page_size=50` (≤100) → `{asset_units: [UnitOut], total, page, page_size, total_pages}`
+GET /api/asset-units/{unit_id} → UnitOut with events (403 outside zone, 404 other org).
+
+POST /api/asset-units/{unit_id}/write-off
+  Body: `{reason}` — at least 10 characters after trimming (400).
+  Rules: only from `in_store` or `damaged` (409 otherwise, including `issued`/`lost`/`absconded`/`written_off`); sets `written_off`, clears the holder, writes a `written_off` event; does **not** touch count fields.
+
+POST /api/asset-units/{unit_id}/replace
+  Body: `{store_id?, condition="good", size?, manufacturer_serial?, unit_cost?, purchase_date?, notes?}` (size defaults to the old unit's)
+  Returns: 201 UnitOut — a new unit with the **exact same `unit_code`**, `generation + 1`, `replaces_unit_id` = the old unit, status `in_store`; the counter is not touched.
+  Rules: 409 unless the old unit is `written_off`, the newest generation and not already replaced; the old unit gets a `replaced` event.
 
 ### Issuances
 Base: `/api/issuances` · File: `backend/routers/issuances.py`
@@ -847,7 +896,7 @@ table) is **not included** in `server.py`, and its tables were dropped. `fronten
 
 ## Site manager access and assignments (2026-11-03)
 
-The `site_manager` role has a deny-by-default API dependency (`middleware/permissions.py`), in addition to explicit scoped list queries. Allowed reads: assigned sites, their clients, current active/rehired staff and employee subresources, scoped daily logs and events, site guard rosters, own notifications and organization branding. Allowed writes: daily-log submission, event creation and own notification read state. All employee/site/client/contract/allocation writes and financial/settings/report modules return 403. Other roles retain the matrix above. Frontend routes are now guarded for site managers.
+The `site_manager` role has a deny-by-default API dependency (`middleware/permissions.py`), in addition to explicit scoped list queries. Allowed reads: assigned sites, their clients, current active/rehired staff and employee subresources, scoped daily logs and events, site guard rosters, own notifications and organization branding. Allowed writes: daily-log submission, event creation and own notification read state. All employee/site/client/contract/allocation writes and financial/settings/report modules return 403. `/stores`, `/asset-units`, `/inventory` and `/store` are not on the GET allowlist, so they return 403 too (`/stores` and `/asset-units` also deny the role inside the router: `get_zone_ids_for_user` returns full access for `site_manager`, so scoping alone would not). Other roles retain the matrix above. Frontend routes are now guarded for site managers.
 
 GET /api/settings/users/{user_id}/sites
   Auth: admin/director; target user must be in the caller's organization (404 otherwise).
