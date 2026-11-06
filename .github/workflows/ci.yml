@@ -50,6 +50,8 @@ jobs:
           tests/test_issuance_filters.py
           tests/test_employee_status_history.py
           tests/test_site_manager_scope.py
+          tests/test_asset_unit_rules.py
+          tests/test_asset_units_db.py
 
   frontend:
     runs-on: ubuntu-latest
