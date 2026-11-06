@@ -1,5 +1,5 @@
 """Zone, Region, and related models for geographic hierarchy."""
-from sqlalchemy import Column, String, ForeignKey, Enum as SQLEnum, Boolean, Date, Text
+from sqlalchemy import Column, String, ForeignKey, Enum as SQLEnum, Boolean, Date, Text, Index, text
 from sqlalchemy.orm import relationship
 from sqlalchemy.dialects.postgresql import UUID
 from models.base import BaseModel
@@ -48,9 +48,15 @@ class ZoneManager(BaseModel):
 class Region(BaseModel):
     """Region model — belongs to one zone at a time."""
     __tablename__ = "regions"
+    __table_args__ = (
+        Index("uq_regions_org_region_code", "org_id", "region_code", unique=True,
+              postgresql_where=text("region_code IS NOT NULL")),
+    )
 
     zone_id = Column(UUID(as_uuid=True), ForeignKey("zones.id", ondelete="RESTRICT"), nullable=False, index=True)
     region_name = Column(String, nullable=False)
+    # 2-4 uppercase letters, unique per org; used in asset unit codes. Immutable once units exist.
+    region_code = Column(String(4), nullable=True)
     notes = Column(Text, nullable=True)
     status = Column(
         SQLEnum(

@@ -3,6 +3,7 @@
 from fastapi import APIRouter, HTTPException, status, Depends, Query
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select, func
+from sqlalchemy.exc import IntegrityError
 from pydantic import BaseModel
 from typing import Optional, List
 from datetime import date, datetime
@@ -11,9 +12,13 @@ from uuid import UUID
 from db.dependencies import get_db
 from models.inventory import (
     AssetType, Store, InventoryItem,
-    InventoryTransaction, InventoryIssuance, WrittenOffRegister,
+    InventoryTransaction, InventoryIssuance, WrittenOffRegister, AssetUnit,
 )
 from models.auth import User
+from utils.asset_units import (
+    TRACKING_BULK, TRACKING_INDIVIDUAL, TRACKING_MODES, WRITE_ROLES,
+    ensure_can_switch_to_individual, ensure_count_based, normalize_code,
+)
 from utils.auth import get_token_data
 
 router = APIRouter(prefix="/inventory", tags=["Inventory"])
@@ -28,6 +33,9 @@ class ItemCreate(BaseModel):
     unit_cost: Optional[float] = None
     initial_count: int = 0
     notes: Optional[str] = None
+    short_code: Optional[str] = None            # 2-4 letters, unique per org (required when individual)
+    tracking_mode: str = TRACKING_BULK          # individual|bulk
+    store_id: Optional[UUID] = None             # defaults to the oldest store of the org
 
 
 class ItemUpdate(BaseModel):
@@ -36,6 +44,8 @@ class ItemUpdate(BaseModel):
     unit_cost: Optional[float] = None
     notes: Optional[str] = None
     status: Optional[str] = None
+    short_code: Optional[str] = None
+    tracking_mode: Optional[str] = None
 
 
 class ItemResponse(BaseModel):
@@ -54,6 +64,8 @@ class ItemResponse(BaseModel):
     total_value: float
     notes: Optional[str] = None
     status: str
+    short_code: Optional[str] = None
+    tracking_mode: str = TRACKING_BULK
     created_at: datetime
 
     class Config:
@@ -127,6 +139,8 @@ def to_item_response(item: InventoryItem, asset_type_name: Optional[str] = None)
             "total_value": total_value,
             "notes": item.notes,
             "status": item.status,
+            "short_code": item.short_code,
+            "tracking_mode": item.tracking_mode or TRACKING_BULK,
             "created_at": item.created_at,
         }
     )
@@ -142,12 +156,29 @@ async def get_item_or_404(db: AsyncSession, item_id: UUID, org_id: UUID) -> Inve
     return item
 
 
-async def get_store(db: AsyncSession, org_id: UUID) -> Store:
-    result = await db.execute(select(Store).where(Store.org_id == org_id).limit(1))
-    store = result.scalar_one_or_none()
+async def get_store(db: AsyncSession, org_id: UUID, store_id: Optional[UUID] = None) -> Store:
+    """The requested store, or the oldest store of the org (deterministic now that an org can have several)."""
+    query = select(Store).where(Store.org_id == org_id)
+    if store_id is not None:
+        query = query.where(Store.id == store_id)
+    result = await db.execute(query.order_by(Store.created_at, Store.id).limit(1))
+    store = result.scalars().first()
     if not store:
-        raise HTTPException(status_code=404, detail="Store not configured")
+        raise HTTPException(status_code=404, detail="Store not found" if store_id else "Store not configured")
     return store
+
+
+async def _short_code_taken(db: AsyncSession, org_id: UUID, code: str, exclude_id: Optional[UUID] = None) -> bool:
+    query = select(InventoryItem.id).where(InventoryItem.org_id == org_id, InventoryItem.short_code == code)
+    if exclude_id is not None:
+        query = query.where(InventoryItem.id != exclude_id)
+    return (await db.execute(query.limit(1))).first() is not None
+
+
+async def _unit_count(db: AsyncSession, org_id: UUID, item_id: UUID) -> int:
+    return (await db.execute(
+        select(func.count()).select_from(AssetUnit).where(AssetUnit.org_id == org_id, AssetUnit.item_id == item_id)
+    )).scalar_one() or 0
 
 
 # ── Endpoints ─────────────────────────────────────────────────────────────────
@@ -188,7 +219,23 @@ async def create_item(
 ):
     org_id = UUID(token_data["org_id"])
     user_id = UUID(token_data["sub"])
-    store = await get_store(db, org_id)
+    role = token_data.get("role", "")
+
+    if data.tracking_mode not in TRACKING_MODES:
+        raise HTTPException(status_code=400, detail="tracking_mode must be 'individual' or 'bulk'")
+    short_code = normalize_code(data.short_code, "Short code")
+    if data.tracking_mode == TRACKING_INDIVIDUAL or short_code is not None:
+        if role not in WRITE_ROLES:
+            raise HTTPException(status_code=403, detail="Not authorized to configure individual tracking")
+    if data.tracking_mode == TRACKING_INDIVIDUAL:
+        if short_code is None:
+            raise HTTPException(status_code=400, detail="A short code is required for individually tracked items")
+        if data.initial_count != 0:
+            raise HTTPException(status_code=400, detail="Individually tracked items start with zero stock; register units instead")
+    if short_code is not None and await _short_code_taken(db, org_id, short_code):
+        raise HTTPException(status_code=409, detail=f"Short code {short_code} is already used by another item")
+
+    store = await get_store(db, org_id, data.store_id)
 
     # Verify asset type exists
     at_result = await db.execute(
@@ -210,6 +257,8 @@ async def create_item(
         written_off_count=0,
         notes=data.notes,
         status="active",
+        short_code=short_code,
+        tracking_mode=data.tracking_mode,
         created_by=user_id,
     )
     db.add(item)
@@ -231,7 +280,11 @@ async def create_item(
         )
         db.add(txn)
 
-    await db.commit()
+    try:
+        await db.commit()
+    except IntegrityError:
+        await db.rollback()
+        raise HTTPException(status_code=409, detail="Short code is already used by another item")
     await db.refresh(item)
     return to_item_response(item, asset_type.type_name)
 
@@ -257,9 +310,49 @@ async def update_item(
 ):
     org_id = UUID(token_data["org_id"])
     item = await get_item_or_404(db, item_id, org_id)
-    for field, value in data.model_dump(exclude_unset=True).items():
+    fields = data.model_dump(exclude_unset=True)
+    has_short = "short_code" in fields
+    has_mode = "tracking_mode" in fields
+    new_short = fields.pop("short_code", None)
+    new_mode = fields.pop("tracking_mode", None)
+
+    if has_short or has_mode:
+        if token_data.get("role", "") not in WRITE_ROLES:
+            raise HTTPException(status_code=403, detail="Not authorized to configure individual tracking")
+        units = await _unit_count(db, org_id, item.id)
+
+        if has_short:
+            code = normalize_code(new_short, "Short code")
+            if code != item.short_code:
+                if units:
+                    raise HTTPException(status_code=409, detail="Short code cannot change once units are registered")
+                if code is None and item.tracking_mode == TRACKING_INDIVIDUAL:
+                    raise HTTPException(status_code=400, detail="An individually tracked item needs a short code")
+                if code is not None and await _short_code_taken(db, org_id, code, item.id):
+                    raise HTTPException(status_code=409, detail=f"Short code {code} is already used by another item")
+                item.short_code = code
+
+        if has_mode and new_mode != item.tracking_mode:
+            if new_mode not in TRACKING_MODES:
+                raise HTTPException(status_code=400, detail="tracking_mode must be 'individual' or 'bulk'")
+            if new_mode == TRACKING_INDIVIDUAL:
+                has_issuances = (await db.execute(
+                    select(InventoryIssuance.id).where(
+                        InventoryIssuance.org_id == org_id, InventoryIssuance.item_id == item.id
+                    ).limit(1)
+                )).first() is not None
+                ensure_can_switch_to_individual(item, has_issuances)
+            elif units:
+                raise HTTPException(status_code=409, detail="Item has registered units; it cannot go back to bulk tracking")
+            item.tracking_mode = new_mode
+
+    for field, value in fields.items():
         setattr(item, field, value)
-    await db.commit()
+    try:
+        await db.commit()
+    except IntegrityError:
+        await db.rollback()
+        raise HTTPException(status_code=409, detail="Short code is already used by another item")
     await db.refresh(item)
     at = (await db.execute(select(AssetType).where(AssetType.id == item.asset_type_id))).scalar_one_or_none()
     return to_item_response(item, at.type_name if at else None)
@@ -275,6 +368,8 @@ async def delete_item(
     item = await get_item_or_404(db, item_id, org_id)
     if item.current_count != 0 or item.issued_count != 0:
         raise HTTPException(status_code=400, detail="Cannot delete item while stock count > 0")
+    if await _unit_count(db, org_id, item.id):
+        raise HTTPException(status_code=400, detail="Cannot delete an item that has registered units")
     await db.delete(item)
     await db.commit()
     return {"message": "Item deleted"}
@@ -292,6 +387,7 @@ async def receive_stock(
     org_id = UUID(token_data["org_id"])
     user_id = UUID(token_data["sub"])
     item = await get_item_or_404(db, item_id, org_id)
+    ensure_count_based(item)
 
     if data.quantity <= 0:
         raise HTTPException(status_code=400, detail="Quantity must be positive")
@@ -331,6 +427,7 @@ async def write_off(
     org_id = UUID(token_data["org_id"])
     user_id = UUID(token_data["sub"])
     item = await get_item_or_404(db, item_id, org_id)
+    ensure_count_based(item)
 
     available = item.current_count - item.issued_count
     if data.quantity <= 0:
@@ -399,6 +496,7 @@ async def adjust_stock(
     org_id = UUID(token_data["org_id"])
     user_id = UUID(token_data["sub"])
     item = await get_item_or_404(db, item_id, org_id)
+    ensure_count_based(item)
 
     if data.direction not in ("in", "out"):
         raise HTTPException(status_code=400, detail="direction must be 'in' or 'out'")

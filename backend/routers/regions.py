@@ -12,6 +12,8 @@ from models.zone import Zone, Region, RegionTransfer
 from models.employee import Employee
 from models.site import Site
 from models.enums import RegionStatus
+from models.inventory import AssetUnit, AssetUnitCounter, Store
+from utils.asset_units import WRITE_ROLES, normalize_code
 from utils.auth import get_token_data
 
 router = APIRouter(prefix="/regions", tags=["Regions"])
@@ -22,12 +24,14 @@ router = APIRouter(prefix="/regions", tags=["Regions"])
 class RegionCreate(BaseModel):
     zone_id: UUID
     region_name: str
+    region_code: Optional[str] = None
     notes: Optional[str] = None
     status: RegionStatus = RegionStatus.ACTIVE
 
 
 class RegionUpdate(BaseModel):
     region_name: Optional[str] = None
+    region_code: Optional[str] = None
     notes: Optional[str] = None
     status: Optional[RegionStatus] = None
 
@@ -70,6 +74,7 @@ class RegionResponse(BaseModel):
     zone_id: UUID
     zone_name: Optional[str] = None
     region_name: str
+    region_code: Optional[str] = None
     notes: Optional[str] = None
     status: RegionStatus
     created_at: datetime
@@ -160,6 +165,7 @@ async def _build_region_response(region: Region, db: AsyncSession, include_lists
         "zone_id": region.zone_id,
         "zone_name": zone.zone_name if zone else None,
         "region_name": region.region_name,
+        "region_code": region.region_code,
         "notes": region.notes,
         "status": region.status,
         "created_at": region.created_at,
@@ -208,6 +214,7 @@ async def _build_region_list_responses(regions: list[Region], db: AsyncSession) 
             "zone_id": region.zone_id,
             "zone_name": zones_by_id.get(region.zone_id).zone_name if zones_by_id.get(region.zone_id) else None,
             "region_name": region.region_name,
+            "region_code": region.region_code,
             "notes": region.notes,
             "status": region.status,
             "created_at": region.created_at,
@@ -219,6 +226,40 @@ async def _build_region_list_responses(regions: list[Region], db: AsyncSession) 
         }
         for region in regions
     ]
+
+
+async def _set_region_code(db: AsyncSession, org_id: UUID, region: Region, raw_code: str, role: str) -> None:
+    """Assign/change region_code (admin/director/hr). Immutable once any unit exists in that series."""
+    if role not in WRITE_ROLES:
+        raise HTTPException(status_code=403, detail="Not authorized to set region codes")
+    code = normalize_code(raw_code, "Region code")
+    if code == region.region_code:
+        return
+    if region.region_code:
+        used = (await db.execute(
+            select(AssetUnitCounter.region_code).where(
+                AssetUnitCounter.org_id == org_id, AssetUnitCounter.region_code == region.region_code
+            ).union(select(AssetUnit.series_region_code).where(
+                AssetUnit.org_id == org_id, AssetUnit.series_region_code == region.region_code
+            )).limit(1)
+        )).first()
+        if used:
+            raise HTTPException(
+                status_code=409,
+                detail=f"Region code {region.region_code} is already used by asset units and can no longer be changed",
+            )
+    taken = (await db.execute(
+        select(Region.id).where(Region.org_id == org_id, Region.region_code == code, Region.id != region.id)
+    )).first()
+    # A code that exists as a unit series but belongs to no region (deleted region) is also unavailable.
+    series_used = (await db.execute(
+        select(AssetUnitCounter.region_code).where(
+            AssetUnitCounter.org_id == org_id, AssetUnitCounter.region_code == code
+        ).limit(1)
+    )).first()
+    if taken or series_used:
+        raise HTTPException(status_code=409, detail=f"Region code {code} is already in use")
+    region.region_code = code
 
 
 # ============ ENDPOINTS ============
@@ -261,7 +302,11 @@ async def create_region(
     if not zone_result.scalar_one_or_none():
         raise HTTPException(status_code=404, detail="Zone not found")
 
-    region = Region(org_id=org_id, created_by=user_id, **payload.model_dump())
+    fields = payload.model_dump()
+    raw_code = fields.pop("region_code", None)
+    region = Region(org_id=org_id, created_by=user_id, **fields)
+    if raw_code is not None:
+        await _set_region_code(db, org_id, region, raw_code, token_data.get("role", ""))
     db.add(region)
     await db.commit()
     await db.refresh(region)
@@ -294,7 +339,11 @@ async def update_region(
     region = result.scalar_one_or_none()
     if not region:
         raise HTTPException(status_code=404, detail="Region not found")
-    for field, value in payload.model_dump(exclude_none=True).items():
+    fields = payload.model_dump(exclude_none=True)
+    raw_code = fields.pop("region_code", None)
+    if raw_code is not None:
+        await _set_region_code(db, org_id, region, raw_code, token_data.get("role", ""))
+    for field, value in fields.items():
         setattr(region, field, value)
     await db.commit()
     await db.refresh(region)
@@ -326,6 +375,11 @@ async def delete_region(
             status_code=400,
             detail=f"Cannot delete region with {emp_count} employee(s) and {site_count} site(s) assigned",
         )
+    store_count = (await db.execute(
+        select(func.count()).select_from(Store).where(Store.region_id == region_id, Store.org_id == org_id)
+    )).scalar_one() or 0
+    if store_count > 0:
+        raise HTTPException(status_code=400, detail=f"Cannot delete region with {store_count} store(s) assigned")
 
     await db.delete(region)
     await db.commit()

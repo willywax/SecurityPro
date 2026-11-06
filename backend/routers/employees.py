@@ -27,6 +27,7 @@ from models.enums import (
 )
 from models.inventory import InventoryIssuance, InventoryItem, AssetType, InventoryTransaction, WrittenOffRegister, GuardKitItem
 from models.allocation import EmployeeSiteAllocation
+from utils.asset_units import ensure_count_based
 from utils.auth import get_token_data
 from services.employee_status import log_status_change, status_value
 from routers.guard_kit import build_kit_summary, GUARD_KIT_MANAGE_ROLES
@@ -1536,7 +1537,11 @@ async def get_employee_assets_overview(
     kit_by_item_id = {k.item_id: k for k in kit_items}
 
     items_result = await db.execute(
-        select(InventoryItem).where(InventoryItem.org_id == org_id, InventoryItem.status == "active")
+        select(InventoryItem).where(
+            InventoryItem.org_id == org_id,
+            InventoryItem.status == "active",
+            InventoryItem.tracking_mode != "individual",  # individual items are not issued by count
+        )
     )
     items = items_result.scalars().all()
     type_ids = {i.asset_type_id for i in items}
@@ -1610,6 +1615,7 @@ async def issue_asset_to_employee(
     ).scalar_one_or_none()
     if not item:
         raise HTTPException(status_code=404, detail="Inventory item not found")
+    ensure_count_based(item)
 
     available = item.current_count - item.issued_count
     if data.quantity > available:

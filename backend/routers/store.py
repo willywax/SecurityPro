@@ -79,7 +79,7 @@ async def get_store(
 ):
     org_id = UUID(token_data["org_id"])
     result = await db.execute(
-        select(Store).where(Store.org_id == org_id).limit(1)
+        select(Store).where(Store.org_id == org_id).order_by(Store.created_at, Store.id).limit(1)
     )
     store = result.scalar_one_or_none()
     if not store:
@@ -95,7 +95,7 @@ async def update_store(
 ):
     org_id = UUID(token_data["org_id"])
     result = await db.execute(
-        select(Store).where(Store.org_id == org_id).limit(1)
+        select(Store).where(Store.org_id == org_id).order_by(Store.created_at, Store.id).limit(1)
     )
     store = result.scalar_one_or_none()
     if not store:

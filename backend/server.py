@@ -31,6 +31,8 @@ from routers import zones
 from routers import regions
 from routers import asset_types
 from routers import store
+from routers import stores
+from routers import asset_units
 from routers import inventory
 from routers import guard_kit
 from routers import issuances
@@ -194,6 +196,8 @@ api_router.include_router(zones.router)
 api_router.include_router(regions.router)
 api_router.include_router(asset_types.router)
 api_router.include_router(store.router)
+api_router.include_router(stores.router)
+api_router.include_router(asset_units.router)
 api_router.include_router(inventory.router)
 api_router.include_router(guard_kit.router)
 api_router.include_router(issuances.router)

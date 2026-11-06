@@ -16,6 +16,7 @@ from models.enums import EmploymentStatus
 from models.site import Site
 from models.zone import Region, Zone
 from middleware.zone_scope import get_zone_ids_for_user
+from utils.asset_units import ensure_count_based
 from utils.auth import get_token_data
 
 router = APIRouter(prefix="/issuances", tags=["Issuances"])
@@ -238,6 +239,7 @@ async def issue_asset(
     item = item_result.scalar_one_or_none()
     if not item:
         raise HTTPException(status_code=404, detail="Inventory item not found")
+    ensure_count_based(item)
 
     available = item.current_count - item.issued_count
     if data.quantity > available:
@@ -361,6 +363,7 @@ async def return_asset(
     item_result = await db.execute(select(InventoryItem).where(InventoryItem.id == issuance.item_id))
     item = item_result.scalar_one_or_none()
     if item:
+        ensure_count_based(item)
         item.issued_count = max(0, item.issued_count - data.quantity_returned)
 
     issuance.quantity_returned += data.quantity_returned
