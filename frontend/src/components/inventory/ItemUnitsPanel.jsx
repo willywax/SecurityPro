@@ -1,4 +1,6 @@
 import { useState } from 'react';
+import { Link } from 'react-router-dom';
+import LabelPrintControls from './LabelPrintControls';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { Card, CardContent } from '../ui/card';
 import { Button } from '../ui/button';
@@ -6,12 +8,13 @@ import { Input } from '../ui/input';
 import { Badge } from '../ui/badge';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '../ui/select';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '../ui/table';
-import { Loader2, Plus, X, Copy, TrendingDown, RefreshCw, Eye } from 'lucide-react';
+import { Loader2, Plus, X, Copy, TrendingDown, RefreshCw, Eye, Undo2, AlertTriangle } from 'lucide-react';
 import { toast } from 'sonner';
 import { formatApiError } from '@/utils/errors';
 import assetUnitService from '@/services/assetUnitService';
 import storesService from '@/services/storesService';
 import regionService from '@/services/regionService';
+import { localDate } from '@/utils/localDate';
 
 const STATUSES = ['in_store', 'issued', 'damaged', 'lost', 'absconded', 'written_off'];
 const STATUS_STYLE = {
@@ -23,7 +26,14 @@ const STATUS_STYLE = {
   written_off: 'bg-slate-200 text-slate-600',
 };
 const label = (s) => s.replace('_', ' ');
-const today = () => new Date().toISOString().split('T')[0];
+const today = () => localDate();   // the user's local date, not UTC (KI-19)
+const RETURN_OPTIONS = [
+  { value: 'good', label: 'Good: back in store' },
+  { value: 'fair', label: 'Fair: back in store' },
+  { value: 'poor', label: 'Poor: damaged' },
+  { value: 'damaged', label: 'Damaged' },
+  { value: 'lost', label: 'Lost' },
+];
 const PAGE_SIZE = 25;
 const MIN_REASON = 10;
 
@@ -59,9 +69,10 @@ const ItemUnitsPanel = ({ item, canWrite }) => {
   const [page, setPage] = useState(1);
   const [status, setStatus] = useState('all');
   const [search, setSearch] = useState('');
-  const [modal, setModal] = useState(null);     // 'register' | 'writeoff' | 'replace' | 'details' | 'codes'
+  const [modal, setModal] = useState(null);     // 'register' | 'writeoff' | 'replace' | 'details' | 'codes' | 'return' | 'abscond'
   const [target, setTarget] = useState(null);   // unit for writeoff/replace/details
   const [codes, setCodes] = useState([]);
+  const [batchLabels, setBatchLabels] = useState([]);
   const [form, setForm] = useState({});
   const [errors, setErrors] = useState({});
 
@@ -99,9 +110,8 @@ const ItemUnitsPanel = ({ item, canWrite }) => {
   });
 
   const refresh = () => {
-    queryClient.invalidateQueries({ queryKey: ['asset-units'] });
+    ['asset-units', 'issuances', 'dashboard', 'store', 'stores'].forEach(key => queryClient.invalidateQueries({ queryKey: [key] }));
     queryClient.invalidateQueries({ queryKey: ['asset-unit'] });
-    queryClient.invalidateQueries({ queryKey: ['stores'] });
     queryClient.invalidateQueries({ queryKey: ['inventory'] });
   };
   const onError = (err) => toast.error(formatApiError(err, 'Request failed'));
@@ -110,7 +120,7 @@ const ItemUnitsPanel = ({ item, canWrite }) => {
 
   const registerMutation = useMutation({
     mutationFn: assetUnitService.register,
-    onSuccess: (result) => { refresh(); setCodes(result.codes); setModal('codes'); },
+    onSuccess: (result) => { refresh(); setCodes(result.codes); setBatchLabels(result.units); setModal('codes'); },
     onError,
   });
   const writeOffMutation = useMutation({
@@ -118,9 +128,31 @@ const ItemUnitsPanel = ({ item, canWrite }) => {
     onSuccess: () => { refresh(); toast.success('Unit written off'); close(); },
     onError,
   });
+  const returnMutation = useMutation({
+    mutationFn: assetUnitService.return,
+    onSuccess: (result) => {
+      queryClient.invalidateQueries({ queryKey: ['employee'] });
+      queryClient.invalidateQueries({ queryKey: ['employees'] });
+      refresh();
+      toast.success(target?.status === 'issued' ? 'Unit returned' : 'Unit recovered');
+      close();
+    },
+    onError,
+  });
+  const abscondMutation = useMutation({
+    mutationFn: assetUnitService.abscond,
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ['employee'] });
+      queryClient.invalidateQueries({ queryKey: ['employees'] });
+      refresh();
+      toast.success('Unit marked absconded');
+      close();
+    },
+    onError,
+  });
   const replaceMutation = useMutation({
     mutationFn: ({ id, data }) => assetUnitService.replace(id, data),
-    onSuccess: (unit) => { refresh(); setCodes([unit.unit_code]); toast.success(`Replacement registered as ${unit.unit_code}`); setModal('codes'); },
+    onSuccess: (unit) => { refresh(); setCodes([unit.unit_code]); setBatchLabels([unit]); toast.success(`Replacement registered as ${unit.unit_code}`); setModal('codes'); },
     onError,
   });
 
@@ -130,6 +162,13 @@ const ItemUnitsPanel = ({ item, canWrite }) => {
     setModal('register');
   };
   const openWriteOff = (unit) => { setErrors({}); setForm({ reason: '' }); setTarget(unit); setModal('writeoff'); };
+  const openReturn = (unit) => {
+    setErrors({});
+    setForm({ condition: 'good', store_id: '', return_date: today(), notes: '' });
+    setTarget(unit);
+    setModal('return');
+  };
+  const openAbscond = (unit) => { setErrors({}); setForm({ absconded_date: today(), notes: '' }); setTarget(unit); setModal('abscond'); };
   const openReplace = (unit) => {
     setErrors({});
     setForm({ store_id: unit.store_id, condition: 'good', size: unit.size || '', manufacturer_serial: '', notes: '' });
@@ -172,6 +211,29 @@ const ItemUnitsPanel = ({ item, canWrite }) => {
     writeOffMutation.mutate({ id: target.id, reason: form.reason.trim() });
   };
 
+  const submitReturn = () => {
+    const e = {};
+    if (!form.return_date) e.return_date = 'Required';
+    else if (form.return_date > today()) e.return_date = 'Cannot be in the future';
+    else if (target.issue_date && form.return_date < target.issue_date) e.return_date = `Cannot be before the issue date (${target.issue_date})`;
+    if (Object.keys(e).length) { setErrors(e); return; }
+    returnMutation.mutate({
+      returns: [{ unit_id: target.id, condition: form.condition, notes: form.notes.trim() || undefined }],
+      return_date: form.return_date,
+      receiving_store_id: form.condition === 'lost' ? undefined : (form.store_id || undefined),
+    });
+  };
+
+  const submitAbscond = () => {
+    const e = {};
+    if (!form.absconded_date) e.absconded_date = 'Required';
+    else if (form.absconded_date > today()) e.absconded_date = 'Cannot be in the future';
+    else if (target.issue_date && form.absconded_date < target.issue_date) e.absconded_date = `Cannot be before the issue date (${target.issue_date})`;
+    if (!(form.notes || '').trim()) e.notes = 'Describe what happened';
+    if (Object.keys(e).length) { setErrors(e); return; }
+    abscondMutation.mutate({ unit_codes: [target.unit_code], absconded_date: form.absconded_date, notes: form.notes.trim() });
+  };
+
   const submitReplace = () => {
     replaceMutation.mutate({
       id: target.id,
@@ -195,12 +257,32 @@ const ItemUnitsPanel = ({ item, canWrite }) => {
       <div className="flex items-center justify-between gap-3 flex-wrap">
         <p className="text-sm text-slate-500">
           Units of this item are tracked one by one (code <span className="font-mono">{item.short_code}-REGION-0001</span>).
-          Stock counts above do not include them.
+          Issue them to a guard from the guard's Assets tab; the numbers below come from the units' statuses.
         </p>
         {canWrite && (
           <Button size="sm" onClick={openRegister} className="bg-emerald-600 hover:bg-emerald-700"><Plus className="w-4 h-4 mr-1" /> Register units</Button>
         )}
       </div>
+
+      {/* Derived totals: registered always equals the sum of the status counts */}
+      <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-8 gap-3" data-testid="unit-tiles">
+        {[
+          { label: 'Registered', value: item.registered_count ?? 0, color: 'text-slate-900' },
+          { label: 'In store', value: item.unit_counts?.in_store ?? 0, color: 'text-emerald-700' },
+          { label: 'Issued', value: item.unit_counts?.issued ?? 0, color: 'text-blue-700' },
+          { label: 'Damaged', value: item.unit_counts?.damaged ?? 0, color: 'text-amber-700' },
+          { label: 'Lost', value: item.unit_counts?.lost ?? 0, color: 'text-red-600' },
+          { label: 'Absconded', value: item.unit_counts?.absconded ?? 0, color: 'text-red-600' },
+          { label: 'Written off', value: item.unit_counts?.written_off ?? 0, color: 'text-slate-600' },
+          { label: 'Value on hand', value: `TZS ${(item.total_value ?? 0).toLocaleString()}`, color: 'text-slate-900' },
+        ].map(({ label: text, value, color }) => (
+          <Card key={text}><CardContent className="p-3">
+            <p className="text-[11px] text-slate-500 uppercase tracking-wide">{text}</p>
+            <p className={`text-lg font-bold mt-0.5 ${color}`}>{value}</p>
+          </CardContent></Card>
+        ))}
+      </div>
+      <p className="text-xs text-slate-500 -mt-3">Value on hand covers in store, issued and damaged units. Lost and absconded units are shown separately until they are recovered or written off.</p>
 
       {/* Stock per store */}
       <Card>
@@ -236,6 +318,7 @@ const ItemUnitsPanel = ({ item, canWrite }) => {
         </CardContent>
       </Card>
 
+      <Link className="text-blue-700 underline" to={`/asset-labels?item_id=${item.id}`}>Print / reprint item labels</Link>
       {/* Filters */}
       <div className="flex flex-col sm:flex-row gap-3">
         <Input value={search} onChange={e => { setSearch(e.target.value); setPage(1); }} placeholder="Search code or manufacturer serial..." className="sm:max-w-xs" />
@@ -257,6 +340,7 @@ const ItemUnitsPanel = ({ item, canWrite }) => {
               <TableHead>Gen</TableHead>
               <TableHead>Store</TableHead>
               <TableHead>Status</TableHead>
+              <TableHead>Held by</TableHead>
               <TableHead>Condition</TableHead>
               <TableHead>Size</TableHead>
               <TableHead>Mfr serial</TableHead>
@@ -265,23 +349,35 @@ const ItemUnitsPanel = ({ item, canWrite }) => {
           </TableHeader>
           <TableBody>
             {listQuery.isLoading ? (
-              <TableRow><TableCell colSpan={8} className="text-center py-8"><Loader2 className="w-5 h-5 animate-spin inline text-slate-400" /></TableCell></TableRow>
+              <TableRow><TableCell colSpan={9} className="text-center py-8"><Loader2 className="w-5 h-5 animate-spin inline text-slate-400" /></TableCell></TableRow>
             ) : listQuery.isError ? (
-              <TableRow><TableCell colSpan={8} className="text-center py-8 text-red-600">{formatApiError(listQuery.error, 'Failed to load units')}</TableCell></TableRow>
+              <TableRow><TableCell colSpan={9} className="text-center py-8 text-red-600">{formatApiError(listQuery.error, 'Failed to load units')}</TableCell></TableRow>
             ) : units.length === 0 ? (
-              <TableRow><TableCell colSpan={8} className="text-center py-8 text-slate-500">No units found</TableCell></TableRow>
+              <TableRow><TableCell colSpan={9} className="text-center py-8 text-slate-500">No units found</TableCell></TableRow>
             ) : units.map(u => (
               <TableRow key={u.id}>
-                <TableCell className="font-mono font-medium">{u.unit_code}</TableCell>
+                <TableCell className="font-mono font-medium"><Link className="text-blue-700 underline" to={`/asset-units/${u.id}`}>{u.unit_code}</Link></TableCell>
                 <TableCell className="text-slate-600">{u.generation}</TableCell>
                 <TableCell className="text-slate-600">{u.store_name}</TableCell>
                 <TableCell><StatusBadge status={u.status} /></TableCell>
+                <TableCell className="text-slate-600">
+                  {u.holder_name ? <>{u.holder_name}{u.issue_date && <span className="block text-xs text-slate-400">since {u.issue_date}</span>}</> : '—'}
+                </TableCell>
                 <TableCell className="capitalize text-slate-600">{u.condition}</TableCell>
                 <TableCell className="text-slate-600">{u.size || '—'}</TableCell>
                 <TableCell className="text-slate-600">{u.manufacturer_serial || '—'}</TableCell>
                 <TableCell className="text-right whitespace-nowrap">
                   <Button variant="ghost" size="sm" onClick={() => { setTarget(u); setModal('details'); }}><Eye className="w-4 h-4 mr-1" /> History</Button>
-                  {canWrite && (u.status === 'in_store' || u.status === 'damaged') && (
+                  {canWrite && u.status === 'issued' && (
+                    <>
+                      <Button variant="ghost" size="sm" onClick={() => openReturn(u)}><Undo2 className="w-4 h-4 mr-1" /> Return</Button>
+                      <Button variant="ghost" size="sm" className="text-red-600" onClick={() => openAbscond(u)}><AlertTriangle className="w-4 h-4 mr-1" /> Absconded</Button>
+                    </>
+                  )}
+                  {canWrite && (u.status === 'lost' || u.status === 'absconded') && (
+                    <Button variant="ghost" size="sm" onClick={() => openReturn(u)}><Undo2 className="w-4 h-4 mr-1" /> Recover</Button>
+                  )}
+                  {canWrite && ['in_store', 'damaged', 'lost', 'absconded'].includes(u.status) && (
                     <Button variant="ghost" size="sm" className="text-red-600" onClick={() => openWriteOff(u)}><TrendingDown className="w-4 h-4 mr-1" /> Write off</Button>
                   )}
                   {canWrite && u.status === 'written_off' && (
@@ -368,10 +464,11 @@ const ItemUnitsPanel = ({ item, canWrite }) => {
       {/* Result: the new codes */}
       {modal === 'codes' && (
         <Modal title={codes.length === 1 ? 'Unit registered' : `${codes.length} units registered`} onClose={close}>
-          <p className="text-sm text-slate-600 mb-3">Write these codes on the units or keep the list: label printing comes later.</p>
+          <p className="text-sm text-slate-600 mb-3">Print labels for this newly registered batch or copy the codes.</p>
           <div className="max-h-64 overflow-y-auto rounded-md border bg-slate-50 p-3 font-mono text-sm leading-6" data-testid="registered-codes">
             {codes.map(c => <div key={c}>{c}</div>)}
           </div>
+          <LabelPrintControls labels={batchLabels} />
           <div className="flex gap-2 pt-4">
             <Button variant="outline" onClick={copyCodes}><Copy className="w-4 h-4 mr-2" /> Copy codes</Button>
             <Button onClick={close} className="bg-[#0F172A] hover:bg-slate-800">Done</Button>
@@ -433,6 +530,71 @@ const ItemUnitsPanel = ({ item, canWrite }) => {
         </Modal>
       )}
 
+      {/* Return / recover */}
+      {modal === 'return' && target && (
+        <Modal title={`${target.status === 'issued' ? 'Return' : 'Recover'} ${target.unit_code}`} onClose={close}>
+          <div className="space-y-3">
+            <p className="text-sm text-slate-600">
+              {target.status === 'issued'
+                ? `Held by ${target.holder_name || 'the holder'}${target.issue_date ? ` since ${target.issue_date}` : ''}.`
+                : `This unit is ${label(target.status)}. Recording it as found puts it back in a store.`}
+            </p>
+            <Field label="Condition *">
+              <select
+                value={form.condition}
+                onChange={e => set('condition', e.target.value)}
+                className="w-full border rounded-md px-3 py-2 text-sm bg-white border-slate-200"
+              >
+                {RETURN_OPTIONS.filter(o => target.status === 'issued' || o.value !== 'lost').map(o => <option key={o.value} value={o.value}>{o.label}</option>)}
+              </select>
+            </Field>
+            {form.condition !== 'lost' && (
+              <Field label="Receiving store">
+                <select
+                  value={form.store_id}
+                  onChange={e => set('store_id', e.target.value)}
+                  className="w-full border rounded-md px-3 py-2 text-sm bg-white border-slate-200"
+                >
+                  <option value="">Holder's region store (default)</option>
+                  {stores.map(s => <option key={s.id} value={s.id}>{s.store_name}</option>)}
+                </select>
+              </Field>
+            )}
+            <Field label="Date *" error={errors.return_date}>
+              <Input type="date" max={today()} min={target.issue_date || undefined} value={form.return_date} onChange={e => set('return_date', e.target.value)} />
+            </Field>
+            <Field label="Notes"><Input value={form.notes} onChange={e => set('notes', e.target.value)} placeholder="Optional" /></Field>
+            <div className="flex gap-2 pt-2">
+              <Button onClick={submitReturn} disabled={returnMutation.isPending} className="bg-[#0F172A] hover:bg-slate-800">
+                {returnMutation.isPending && <Loader2 className="w-4 h-4 animate-spin mr-2" />} {target.status === 'issued' ? 'Return unit' : 'Recover unit'}
+              </Button>
+              <Button variant="outline" onClick={close}>Cancel</Button>
+            </div>
+          </div>
+        </Modal>
+      )}
+
+      {/* Mark absconded */}
+      {modal === 'abscond' && target && (
+        <Modal title={`Mark ${target.unit_code} absconded`} onClose={close}>
+          <div className="space-y-3">
+            <p className="text-sm text-slate-600">The unit stays on record with {target.holder_name || 'its holder'} as holder until it is recovered or written off.</p>
+            <Field label="Date *" error={errors.absconded_date}>
+              <Input type="date" max={today()} min={target.issue_date || undefined} value={form.absconded_date} onChange={e => set('absconded_date', e.target.value)} />
+            </Field>
+            <Field label="Notes *" error={errors.notes}>
+              <Input value={form.notes} onChange={e => set('notes', e.target.value)} className={errors.notes ? 'border-red-500' : ''} placeholder="Describe the incident" />
+            </Field>
+            <div className="flex gap-2 pt-2">
+              <Button variant="destructive" onClick={submitAbscond} disabled={abscondMutation.isPending}>
+                {abscondMutation.isPending && <Loader2 className="w-4 h-4 animate-spin mr-2" />} Mark absconded
+              </Button>
+              <Button variant="outline" onClick={close}>Cancel</Button>
+            </div>
+          </div>
+        </Modal>
+      )}
+
       {/* History */}
       {modal === 'details' && target && (
         <Modal title={`History of ${target.unit_code} (generation ${target.generation})`} onClose={close}>
@@ -448,7 +610,10 @@ const ItemUnitsPanel = ({ item, canWrite }) => {
                     <span className="font-medium capitalize text-slate-900">{ev.event_type.replace(/_/g, ' ')}</span>
                     {ev.to_status && <StatusBadge status={ev.to_status} />}
                   </div>
-                  <p className="text-xs text-slate-500">{new Date(ev.created_at).toLocaleString()}{ev.actor_name ? ` · ${ev.actor_name}` : ''}</p>
+                  <p className="text-xs text-slate-500">
+                    {ev.event_date ? `${ev.event_date} · ` : ''}{new Date(ev.created_at).toLocaleString()}{ev.actor_name ? ` · ${ev.actor_name}` : ''}
+                    {ev.condition ? ` · ${ev.condition}` : ''}{ev.cross_region ? ' · cross-region' : ''}
+                  </p>
                   {ev.notes && <p className="text-sm text-slate-600 mt-0.5">{ev.notes}</p>}
                 </li>
               ))}

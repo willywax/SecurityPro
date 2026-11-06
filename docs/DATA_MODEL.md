@@ -1,5 +1,5 @@
 ---
-last_updated: 2026-11-05
+last_updated: 2026-11-06
 status: curated; invariants taken from docs/BUSINESS_RULES.md and code, not DB constraints unless stated
 ---
 
@@ -11,7 +11,7 @@ Per-table columns, enum storage and the migration list are in [DATABASE.md](DATA
 `organizations` (tenant) → `users` (+ `user_zone_assignments`) · `zones` → `regions` → `sites` / `employees` ·
 `clients` → `sites` · `employees` → `employee_contracts`, `employment_periods`, `employee_site_allocations`,
 `inventory_issuances`, `payrolls`, bank/referee/NOK/documents · `stores` (optionally `regions`) → `inventory_items` → `inventory_transactions` / `asset_units` → `asset_unit_events` (+ `asset_unit_counters`) ·
-`invoices` → `invoice_sites`/`invoice_items` · `daily_logs` → attendance/incidents · `users` → `user_site_assignments`. Alembic head: `c9e1a3b5d7f2`.
+`invoices` → `invoice_sites`/`invoice_items` · `daily_logs` → attendance/incidents · `users` → `user_site_assignments`. Alembic head: `d5b8e1f3a7c4`.
 
 ## Invariants (enforced in code unless noted; almost none by DB constraint, so bugs corrupt silently)
 1. **Tenancy**: every row has `org_id`; every query filters it. No FK, no RLS.
@@ -35,9 +35,15 @@ Per-table columns, enum storage and the migration list are in [DATABASE.md](DATA
     - Serials come only from `asset_unit_counters` via one atomic upsert (never max+1); replacements do not consume serials.
     - `regions.region_code` / `inventory_items.short_code` are unique per org (partial unique indexes) and immutable once any unit
       uses them (API rule); a code used as a series is never reassigned.
-    - Individual items keep `current_count/issued_count/written_off_count` at 0 and every count flow returns 409 for them;
+    - Individual items keep the *stored* `current_count/issued_count/written_off_count` at 0 and every count flow returns 409 for them; since Phase 2 the
+      numbers shown are **derived from unit statuses** (`utils.asset_units.derive_item_numbers`): `registered_count = sum(unit_counts)`,
+      `current_count = in_store + issued + damaged`, lost/absconded are separate and in neither `current_count` nor `written_off_count`;
       `tracking_mode` may become `individual` only with zero stock, no issuance history and a short code; back to `bulk` only with no units.
     - Units are never deleted (RESTRICT FKs); a store that holds units cannot change region.
+    - Holder: `issued` units have `holder_type/holder_id`; `absconded` keeps them for the record; every other status has none. Only `issued`
+      units are "held": lost and absconded units never count toward the guard kit or profile completion.
+    - Every status change writes an `asset_unit_events` row (holder snapshot, store, `event_date`, exact `condition`, `cross_region` on issue).
+      Issue locks rows `FOR UPDATE ORDER BY id`: of two concurrent issues of one unit exactly one wins.
 12. **Stores**: at most one store per region (DB) and at most one central store with no region (API only). Store zone = `regions.zone_id`;
     a regionless store is outside every zone, so zone managers never see it.
 
@@ -52,5 +58,5 @@ Per-table columns, enum storage and the migration list are in [DATABASE.md](DATA
 - Procedure: `/db-change`. Production steps: [DEPLOYMENT.md](DEPLOYMENT.md).
 
 ## Site access (2026-11-03)
-`users` → `user_site_assignments` → `sites` → `events`. Site manager scope is independent of geography and requires active assignments. Current staff scope is determined by `employees.current_site_id` and active/rehired status. Replacement assignments preserve inactive history and serialize on the target user. (Head at that time: `b8d2f0a4c6e1`; current head `c9e1a3b5d7f2`.)
+`users` → `user_site_assignments` → `sites` → `events`. Site manager scope is independent of geography and requires active assignments. Current staff scope is determined by `employees.current_site_id` and active/rehired status. Replacement assignments preserve inactive history and serialize on the target user. (Head at that time: `b8d2f0a4c6e1`; current head `d5b8e1f3a7c4`.)
 

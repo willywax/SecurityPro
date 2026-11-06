@@ -1,5 +1,5 @@
 ---
-last_updated: 2026-11-05
+last_updated: 2026-11-06
 generated_by: codebase analysis
 status: auto-generated — keep in sync when making changes
 ---
@@ -26,7 +26,7 @@ Quick facts:
 - Backend: FastAPI + SQLAlchemy **async** (`AsyncSession`, `await db.execute(select(...))`).
 - Frontend: React 19 + Vite, `.js` files contain JSX, `@/` alias = `src/`.
 - All API routes live under `/api`; collection routes have **no trailing slash** (`redirect_slashes=False`).
-- Migrations: Alembic in `backend/alembic/versions/`, hand-written, current head `c9e1a3b5d7f2`.
+- Migrations: Alembic in `backend/alembic/versions/`, hand-written, current head `d5b8e1f3a7c4`.
 
 ## Key Patterns to Follow
 
@@ -352,7 +352,7 @@ Standard checklist:
    log in via `POST /api/auth/login`, copy `access_token`, send `Authorization: Bearer …`.
 5. **Frontend**: `cd frontend && npm run dev` (Vite, default port 5173; set `VITE_API_URL` if the API isn't
    on `http://localhost:8000`) and test the flow end to end; `npm run build` must succeed (catches JSX and
-   import errors — there are no frontend tests or lint script).
+   import errors). Also run `node --test src/utils/response.test.mjs src/utils/labelPrinting.test.mjs`; no browser test runner or lint script exists.
 6. **Zone scoping**: repeat the flow as a `zone_manager` user with zones assigned (Users page → role Zone
    Manager → select zones) and confirm out-of-zone data is hidden/refused; also as a ZM with no zones.
 7. **Roles**: check at least `admin` and `hr` for any role-gated action you touched.

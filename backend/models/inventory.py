@@ -125,6 +125,7 @@ class AssetUnit(BaseModel):
     __table_args__ = (
         Index("ix_asset_units_status", "status"),
         Index("ix_asset_units_holder", "holder_type", "holder_id"),
+        Index("ix_asset_units_item_status", "item_id", "status"),
         # One LIVE unit per code per org; a written-off unit's code can be reused by a replacement.
         Index("uq_asset_units_org_code_live", "org_id", "unit_code", unique=True,
               postgresql_where=text("status <> 'written_off'")),
@@ -149,6 +150,8 @@ class AssetUnit(BaseModel):
     unit_cost = Column(Numeric(14, 2), nullable=True)
     replaces_unit_id = Column(UUID(as_uuid=True), ForeignKey("asset_units.id", ondelete="RESTRICT"), nullable=True)
     generation = Column(Integer, default=1, nullable=False, server_default="1")
+    # Phase 2: client-local issue date; kept while issued/lost/absconded, cleared once back in the store.
+    issue_date = Column(Date, nullable=True)
 
 
 class AssetUnitCounter(Base):
@@ -169,7 +172,11 @@ class AssetUnitEvent(Base):
     id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
     org_id = Column(UUID(as_uuid=True), nullable=False, index=True)
     unit_id = Column(UUID(as_uuid=True), ForeignKey("asset_units.id", ondelete="RESTRICT"), nullable=False, index=True)
-    event_type = Column(String, nullable=False)          # registered|replacement_registered|written_off
+    # registered|replacement_registered|replaced|issued|returned|marked_lost|absconded|recovered|written_off
+    event_type = Column(String, nullable=False)
+    event_date = Column(Date, nullable=True)             # business date (issue/return date as the client saw it)
+    condition = Column(String, nullable=True)            # exact return condition: good|fair|poor|damaged|lost
+    cross_region = Column(Boolean, nullable=True)        # set on issue: issuing store region != holder region
     from_status = Column(String, nullable=True)
     to_status = Column(String, nullable=True)
     holder_type = Column(String, nullable=True)

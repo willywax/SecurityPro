@@ -281,6 +281,11 @@ const employeeService = {
       end_active_contract: data.end_active_contract !== false,
       asset_returns: data.asset_returns || [],
       asset_absconded: data.asset_absconded || [],
+      // individually tracked units (admin/director/hr only when any are touched)
+      unit_returns: data.unit_returns || [],
+      unit_absconded: data.unit_absconded || [],
+      unit_return_date: data.unit_return_date || undefined,
+      unit_receiving_store_id: data.unit_receiving_store_id || undefined,
     });
     const raw = unwrapSingleResponse(response);
     return {
@@ -288,6 +293,9 @@ const employeeService = {
       assets_returned: raw.assets_returned ?? 0,
       assets_absconded: raw.assets_absconded ?? 0,
       assets_outstanding: raw.assets_outstanding ?? 0,
+      units_returned: raw.units_returned ?? 0,
+      units_absconded: raw.units_absconded ?? 0,
+      units_outstanding: raw.units_outstanding ?? 0,
     };
   },
   rehire: async (employeeId, data) => {

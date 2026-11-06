@@ -4,7 +4,7 @@
 from fastapi import APIRouter, HTTPException, Depends, Query, status
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.exc import IntegrityError
-from sqlalchemy import select, func
+from sqlalchemy import and_, select, func
 from pydantic import BaseModel
 from typing import Optional, List
 from datetime import datetime
@@ -14,9 +14,9 @@ from db.dependencies import get_db
 from middleware.store_scope import store_scope_condition, require_store_in_scope
 from middleware.zone_scope import get_zone_ids_for_user
 from models.employee import Employee
-from models.inventory import Store, AssetUnit
+from models.inventory import Store, AssetUnit, InventoryItem
 from models.zone import Region
-from utils.asset_units import require_read_role, require_write_role
+from utils.asset_units import OWNED_STATUSES, require_read_role, require_write_role
 from utils.auth import get_token_data
 
 router = APIRouter(prefix="/stores", tags=["Stores"])
@@ -60,7 +60,13 @@ class StoreOut(BaseModel):
     phone: Optional[str] = None
     notes: Optional[str] = None
     status: str
-    unit_count: int = 0
+    unit_count: int = 0                  # every registered unit row, including written-off ones
+    # Same statuses as an item's derived current_count (in_store, issued, damaged); lost/absconded shown separately.
+    owned_unit_count: int = 0
+    issued_unit_count: int = 0
+    lost_unit_count: int = 0
+    absconded_unit_count: int = 0
+    unit_value: float = 0.0              # value of the owned units (unit cost, else item cost)
     created_at: datetime
 
 
@@ -78,16 +84,20 @@ async def _build(db: AsyncSession, org_id: UUID, stores: List[Store]) -> List[St
     if manager_ids:
         rows = await db.execute(select(Employee).where(Employee.org_id == org_id, Employee.id.in_(manager_ids)))
         managers = {e.id: f"{e.first_name} {e.last_name}" for e in rows.scalars().all()}
-    counts = {
-        sid: n for sid, n in (await db.execute(
-            select(AssetUnit.store_id, func.count(AssetUnit.id))
-            .where(AssetUnit.org_id == org_id, AssetUnit.store_id.in_([s.id for s in stores]))
-            .group_by(AssetUnit.store_id)
-        )).all()
-    }
+    value = func.coalesce(AssetUnit.unit_cost, InventoryItem.unit_cost, 0)
+    per_status: dict = {}
+    for sid, st, n, total in (await db.execute(
+        select(AssetUnit.store_id, AssetUnit.status, func.count(AssetUnit.id), func.coalesce(func.sum(value), 0))
+        .join(InventoryItem, and_(InventoryItem.id == AssetUnit.item_id, InventoryItem.org_id == org_id))
+        .where(AssetUnit.org_id == org_id, AssetUnit.store_id.in_([s.id for s in stores]))
+        .group_by(AssetUnit.store_id, AssetUnit.status)
+    )).all():
+        per_status.setdefault(sid, {})[st] = (n, float(total or 0))
     out = []
     for s in stores:
         region = regions.get(s.region_id)
+        st = per_status.get(s.id, {})
+        count = lambda status: st.get(status, (0, 0.0))[0]  # noqa: E731
         out.append(StoreOut(
             id=s.id, org_id=s.org_id, store_name=s.store_name,
             region_id=s.region_id,
@@ -96,7 +106,10 @@ async def _build(db: AsyncSession, org_id: UUID, stores: List[Store]) -> List[St
             zone_id=region.zone_id if region else None,
             manager_id=s.manager_id, manager_name=managers.get(s.manager_id),
             location=s.location, address=s.address, phone=s.phone, notes=s.notes,
-            status=s.status, unit_count=counts.get(s.id, 0), created_at=s.created_at,
+            status=s.status, unit_count=sum(n for n, _ in st.values()),
+            owned_unit_count=sum(count(x) for x in OWNED_STATUSES), issued_unit_count=count("issued"),
+            lost_unit_count=count("lost"), absconded_unit_count=count("absconded"),
+            unit_value=sum(st.get(x, (0, 0.0))[1] for x in OWNED_STATUSES), created_at=s.created_at,
         ))
     return out
 

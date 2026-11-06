@@ -15,8 +15,9 @@ from models.inventory import (
     InventoryTransaction, InventoryIssuance, WrittenOffRegister, AssetUnit,
 )
 from models.auth import User
+from utils.asset_unit_ops import unit_stats_for_items
 from utils.asset_units import (
-    TRACKING_BULK, TRACKING_INDIVIDUAL, TRACKING_MODES, WRITE_ROLES,
+    TRACKING_BULK, TRACKING_INDIVIDUAL, TRACKING_MODES, WRITE_ROLES, derive_item_numbers,
     ensure_can_switch_to_individual, ensure_count_based, normalize_code,
 )
 from utils.auth import get_token_data
@@ -67,6 +68,10 @@ class ItemResponse(BaseModel):
     short_code: Optional[str] = None
     tracking_mode: str = TRACKING_BULK
     created_at: datetime
+    # Individually tracked items only: every count above is derived from unit statuses (never stored), and
+    # registered_count == sum(unit_counts.values()). lost/absconded are in neither current_count nor written_off_count.
+    unit_counts: Optional[dict] = None
+    registered_count: Optional[int] = None
 
     class Config:
         from_attributes = True
@@ -119,9 +124,24 @@ class TransactionResponse(BaseModel):
 
 # ── Helpers ───────────────────────────────────────────────────────────────────
 
-def to_item_response(item: InventoryItem, asset_type_name: Optional[str] = None) -> ItemResponse:
-    available = max(0, item.current_count - item.issued_count)
-    total_value = (item.unit_cost or 0) * item.current_count
+def to_item_response(item: InventoryItem, asset_type_name: Optional[str] = None, unit_stats: Optional[dict] = None) -> ItemResponse:
+    """Bulk items use the stored count fields. Individually tracked items pass unit_stats
+    (utils.asset_unit_ops.unit_stats_for_items) and every number is derived from unit statuses instead."""
+    if item.tracking_mode == TRACKING_INDIVIDUAL:
+        derived = derive_item_numbers((unit_stats or {}).get("unit_counts", {}), (unit_stats or {}).get("total_value", 0.0))
+        numbers = {
+            "current_count": derived["current_count"], "issued_count": derived["issued_count"],
+            "available_count": derived["available_count"], "written_off_count": derived["written_off_count"],
+            "total_value": derived["total_value"], "unit_counts": derived["unit_counts"],
+            "registered_count": derived["registered_count"],
+        }
+    else:
+        numbers = {
+            "current_count": item.current_count, "issued_count": item.issued_count,
+            "available_count": max(0, item.current_count - item.issued_count),
+            "written_off_count": item.written_off_count,
+            "total_value": (item.unit_cost or 0) * item.current_count,
+        }
     return ItemResponse.model_validate(
         {
             "id": item.id,
@@ -132,11 +152,7 @@ def to_item_response(item: InventoryItem, asset_type_name: Optional[str] = None)
             "item_name": item.item_name,
             "description": item.description,
             "unit_cost": item.unit_cost,
-            "current_count": item.current_count,
-            "issued_count": item.issued_count,
-            "available_count": available,
-            "written_off_count": item.written_off_count,
-            "total_value": total_value,
+            **numbers,
             "notes": item.notes,
             "status": item.status,
             "short_code": item.short_code,
@@ -144,6 +160,14 @@ def to_item_response(item: InventoryItem, asset_type_name: Optional[str] = None)
             "created_at": item.created_at,
         }
     )
+
+
+async def item_response(db: AsyncSession, item: InventoryItem, asset_type_name: Optional[str] = None) -> ItemResponse:
+    """to_item_response plus the derived unit numbers when the item is individually tracked."""
+    stats = None
+    if item.tracking_mode == TRACKING_INDIVIDUAL:
+        stats = (await unit_stats_for_items(db, item.org_id, [item.id])).get(item.id)
+    return to_item_response(item, asset_type_name, stats)
 
 
 async def get_item_or_404(db: AsyncSession, item_id: UUID, org_id: UUID) -> InventoryItem:
@@ -207,7 +231,9 @@ async def list_items(
         tr = await db.execute(select(AssetType).where(AssetType.id.in_(type_ids)))
         type_map = {t.id: t.type_name for t in tr.scalars().all()}
 
-    responses = [to_item_response(i, type_map.get(i.asset_type_id)) for i in items]
+    # Individually tracked items: derived counts from one batched GROUP BY (no per-item queries).
+    stats = await unit_stats_for_items(db, org_id, [i.id for i in items if i.tracking_mode == TRACKING_INDIVIDUAL])
+    responses = [to_item_response(i, type_map.get(i.asset_type_id), stats.get(i.id)) for i in items]
     return ItemListResponse(items=responses, total=len(responses))
 
 
@@ -286,7 +312,7 @@ async def create_item(
         await db.rollback()
         raise HTTPException(status_code=409, detail="Short code is already used by another item")
     await db.refresh(item)
-    return to_item_response(item, asset_type.type_name)
+    return await item_response(db, item, asset_type.type_name)
 
 
 @router.get("/{item_id}", response_model=ItemResponse)
@@ -298,7 +324,7 @@ async def get_item(
     org_id = UUID(token_data["org_id"])
     item = await get_item_or_404(db, item_id, org_id)
     at = (await db.execute(select(AssetType).where(AssetType.id == item.asset_type_id))).scalar_one_or_none()
-    return to_item_response(item, at.type_name if at else None)
+    return await item_response(db, item, at.type_name if at else None)
 
 
 @router.patch("/{item_id}", response_model=ItemResponse)
@@ -355,7 +381,7 @@ async def update_item(
         raise HTTPException(status_code=409, detail="Short code is already used by another item")
     await db.refresh(item)
     at = (await db.execute(select(AssetType).where(AssetType.id == item.asset_type_id))).scalar_one_or_none()
-    return to_item_response(item, at.type_name if at else None)
+    return await item_response(db, item, at.type_name if at else None)
 
 
 @router.delete("/{item_id}")

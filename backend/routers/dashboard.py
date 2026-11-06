@@ -17,6 +17,8 @@ from models.enums import (
 )
 from models.inventory import InventoryIssuance
 from models.site import Site
+from utils.asset_unit_reports import issued_unit_summary
+from utils.asset_units import READ_ROLES
 from utils.auth import get_token_data
 
 router = APIRouter(prefix="/dashboard", tags=["Dashboard"])
@@ -144,6 +146,14 @@ async def get_dashboard_summary(
         ).where(InventoryIssuance.org_id == org_id)
     )
     outstanding_assets = max(int(outstanding_assets_result.scalar() or 0), 0)
+    # Individually tracked units that are issued right now (KI-52). Roles outside the unit endpoints' read set get
+    # the bulk figure only; zone managers only count units held in their zones.
+    role = token_data.get("role", "")
+    if role in READ_ROLES:
+        from middleware.zone_scope import get_zone_ids_for_user
+        allowed = await get_zone_ids_for_user(UUID(token_data["sub"]), role, org_id, db)
+        unit_count, _ = await issued_unit_summary(db, org_id, allowed, return_status="active")
+        outstanding_assets += unit_count
 
     from models.auth import User
     active_users = await count_rows(

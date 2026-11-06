@@ -1,5 +1,5 @@
 ---
-last_updated: 2026-11-05
+last_updated: 2026-11-06
 status: PROVISIONAL. Derived from the code analysis; the owner has not yet given priorities. Sizes: S (hours), M (days), L (week+).
 ---
 
@@ -42,6 +42,6 @@ When the owner sets priorities, reorder this file; `/next-improvement` follows i
 | Phase | Item | Status |
 |---|---|---|
 | 1 | Region codes, per-region stores, unit registration/replacement/write-off, count-flow 409 for individual items | **Implemented locally 2026-11-05/06** (backend + frontend; migration `c9e1a3b5d7f2` not on Neon; UI not click-tested in a browser) |
-| 2 | Issue/return/lose/abscond units to employees and sites; guard-kit handling for individual items (KI-50) | Not started |
-| 3 | Label printing | Not started |
-| 4 | Reports, store/inventory totals that include units (KI-49), existing-stock migration, scanning | Not started |
+| 2 | Issue/return/lose/abscond/recover units to employees and sites; derived item counts; offboard, bulk-return and guard-kit handling for individual items (KI-50) | **Implemented locally 2026-11-06** (Stage A backend + tests, Stage B frontend; `npm run build` passes; UI not click-tested, KI-56; migration `d5b8e1f3a7c4` not on Neon) |
+| 3 | Text labels for manual code entry, unit history page + search by code, code-level reconciliation report, totals that include units (KI-49, KI-52) | **Stages A and B implemented locally 2026-11-06**, no Phase 3 migration. Text labels/calibration, code lookup/history, reconciliation and explicit totals implemented; build and automated checks pass. Not click-tested; real A4 print not verified (KI-61, KI-62) |
+| 4 | Existing-stock migration / scanning proposal | **Not planned.** Scanning is cancelled; unit codes are typed by hand. Do not build scanning or a “Verify kit” scan workflow. |

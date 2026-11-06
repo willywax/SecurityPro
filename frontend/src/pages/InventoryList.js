@@ -118,9 +118,14 @@ const InventoryList = () => {
                   <TableCell className="font-medium text-slate-900">
                     {item.item_name}
                     {item.tracking_mode === 'individual' && (
-                      <Badge className="ml-2 bg-violet-100 text-violet-700" title="Tracked unit by unit; counts here exclude units">
+                      <Badge className="ml-2 bg-violet-100 text-violet-700" title="Tracked unit by unit; these counts are derived from the units' statuses">
                         Individual · {item.short_code}
                       </Badge>
+                    )}
+                    {item.tracking_mode === 'individual' && ((item.unit_counts?.lost || 0) + (item.unit_counts?.absconded || 0)) > 0 && (
+                      <span className="ml-2 text-xs font-normal text-red-600">
+                        {item.unit_counts.lost} lost · {item.unit_counts.absconded} absconded
+                      </span>
                     )}
                   </TableCell>
                   <TableCell className="text-slate-600">{item.asset_type_name || '—'}</TableCell>

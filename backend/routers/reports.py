@@ -19,6 +19,8 @@ from models.site import Site
 from models.zone import Zone, Region
 from models.enums import EmploymentStatus, AvailabilityStatus, ContractStatus
 from middleware.zone_scope import get_zone_ids_for_user
+from utils.asset_unit_reports import format_unit_cell, load_unit_report, unit_csv_sections
+from utils.asset_units import READ_ROLES
 from utils.auth import get_token_data
 
 router = APIRouter(prefix="/reports", tags=["Reports"])
@@ -389,10 +391,14 @@ def reconciliation_csv(report):
             cell(employee["guard_no"]), cell(f"{employee['first_name']} {employee['last_name']}"),
             cell(employee["phone_1"]), cell(employee["region_name"]),
             cell(employee["zone_name"]), cell(employee["site_name"]),
-            *[f"Yes - {employee['assets'][item['item_id']]['quantity']}"
+            *[cell(f"Yes - {employee['assets'][item['item_id']]['quantity']}"
+                   + (f": {format_unit_cell(employee['assets'][item['item_id']]['unit_codes'])}"
+                      if employee["assets"][item["item_id"]].get("unit_codes") else ""))
               if employee["assets"][item["item_id"]]["has_asset"] else "No" for item in items],
             employee["assets_held_count"], employee["assets_missing_count"],
         ])
+    for extra in unit_csv_sections(report):
+        writer.writerow([cell(value) for value in extra])
     slug = re.sub(r"[^a-z0-9]+", "-", report["filters_used"]["zone_name"].lower()).strip("-") or "zone"
     filename = f"reconciliation-{slug}-{date.today().isoformat()}.csv"
     return Response(content="\ufeff" + output.getvalue(), media_type="text/csv",
@@ -405,8 +411,14 @@ async def generate_employee_asset_report(
     db: AsyncSession = Depends(get_db),
     token_data: dict = Depends(get_token_data),
 ):
-    """Reconcile active employees and all other employees with outstanding assets."""
+    """Reconcile active employees and all other employees with outstanding assets.
+
+    Individually tracked items list the unit codes held (active/rehired employees only). Two extra sections cover
+    units issued to former employees (holder's zone) and lost/absconded units (lost: store's zone, absconded: holder's).
+    site_manager is denied: get_zone_ids_for_user gives that role full access, which would expose every zone."""
     org_id = UUID(token_data["org_id"])
+    if token_data.get("role", "") not in READ_ROLES:
+        raise HTTPException(status_code=403, detail="Not authorized to view the asset reconciliation report")
     allowed = await get_zone_ids_for_user(
         UUID(token_data["sub"]), token_data.get("role", ""), org_id, db
     )
@@ -454,7 +466,7 @@ async def generate_employee_asset_report(
     ).where(outstanding_issuance, InventoryIssuance.issued_to_id == Employee.id).exists()
     query = (
         select(Employee.id, Employee.employee_id.label("employee_code"), Employee.guard_no,
-               Employee.first_name, Employee.last_name, Employee.phone_1,
+               Employee.first_name, Employee.last_name, Employee.phone_1, Employee.employment_status,
                Region.id.label("region_id"), Region.region_name,
                Zone.id.label("zone_id"), Zone.zone_name, Site.site_name)
         .join(Region, and_(Region.id == Employee.region_id, Region.org_id == org_id))
@@ -479,18 +491,42 @@ async def generate_employee_asset_report(
         ).where(active_issuance, InventoryIssuance.issued_to_id.in_([e["id"] for e in employees]))
           .group_by(InventoryIssuance.issued_to_id, InventoryIssuance.item_id))).all()
         holdings = {(row.issued_to_id, row.item_id): row for row in issued}
+    # Individually tracked items: codes held by active/rehired employees, plus the former-employee and
+    # lost/absconded sections. Units never appear in inventory_issuances (KI-52), so they are read from asset_units.
+    unit_data = await load_unit_report(
+        db, org_id, zone_id=zone_id, region_id=region.id if region else None, item_ids=body.item_ids,
+        active_employee_ids=[e["id"] for e in employees
+                             if e["employment_status"] in (EmploymentStatus.ACTIVE, EmploymentStatus.REHIRED)],
+    )
+    individual = set(unit_data["individual_item_ids"])
     totals = {item_id: {"item_id": str(item_id), "item_name": item_names[item_id],
-                       "employees_with_item": 0, "total_outstanding_qty": 0}
+                       "tracking_mode": "individual" if item_id in individual else "bulk",
+                       "employees_with_item": 0, "total_outstanding_qty": 0,
+                       "former_employee_units": 0, "lost_units": 0, "absconded_units": 0}
               for item_id in body.item_ids}
+    for former in unit_data["former_employees"]:
+        for unit in former["units"]:
+            totals[UUID(unit["item_id"])]["former_employee_units"] += 1
+    for unit in unit_data["lost_absconded"]:
+        totals[UUID(unit["item_id"])]["lost_units" if unit["status"] == "lost" else "absconded_units"] += 1
     rows = []
     for employee in employees:
         assets = {}
         for item_id in body.item_ids:
-            holding = holdings.get((employee["id"], item_id))
-            quantity = int(holding.quantity) if holding else 0
-            assets[str(item_id)] = {"item_name": item_names[item_id], "has_asset": quantity > 0,
-                                    "quantity": quantity,
-                                    "issue_date": holding.issue_date.isoformat() if holding else None}
+            if item_id in individual:
+                held_units = unit_data["held"].get((employee["id"], item_id))
+                codes = held_units["units"] if held_units else []
+                quantity = len(codes)
+                assets[str(item_id)] = {"item_name": item_names[item_id], "has_asset": quantity > 0,
+                                        "quantity": quantity, "unit_codes": codes,
+                                        "issue_date": held_units["issue_date"].isoformat()
+                                        if held_units and held_units["issue_date"] else None}
+            else:
+                holding = holdings.get((employee["id"], item_id))
+                quantity = int(holding.quantity) if holding else 0
+                assets[str(item_id)] = {"item_name": item_names[item_id], "has_asset": quantity > 0,
+                                        "quantity": quantity,
+                                        "issue_date": holding.issue_date.isoformat() if holding else None}
             totals[item_id]["employees_with_item"] += int(quantity > 0)
             totals[item_id]["total_outstanding_qty"] += quantity
         held = sum(asset["has_asset"] for asset in assets.values())
@@ -511,5 +547,7 @@ async def generate_employee_asset_report(
                          "items": selected_items},
         "summary": {"total_employees": len(rows), "per_item": list(totals.values())},
         "employees": rows,
+        "former_employee_units": unit_data["former_employees"],
+        "lost_absconded_units": unit_data["lost_absconded"],
     }
     return reconciliation_csv(report) if body.format == "csv" else report

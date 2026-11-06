@@ -56,7 +56,9 @@ Build a multi-tenant SaaS monorepo called "Security Operations SaaS" for securit
 - ✅ Site detail shows parent client name with link
 - ✅ All IDs in system are auto-generated
 
-### Phase 4 - Assets Module (March 19, 2026)
+### Historical Phase 4 - Assets Module (March 19, 2026)
+
+Historical numbering for the legacy assets module, not the current unit-tracking roadmap. Current Phase 4 is not planned; codes are typed by hand (see docs/ROADMAP.md).
 - ✅ Asset list page (/assets) with type filter + status filter + search
 - ✅ Asset detail/create/edit page (/assets/:id) with Details + Issuance History tabs
 - ✅ Asset ID auto-generated (ASSET0001, ASSET0002...)

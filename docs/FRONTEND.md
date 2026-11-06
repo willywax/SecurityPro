@@ -44,7 +44,9 @@ backend-level.
 | `/inventory/new` | `InventoryCreate` | |
 | `/inventory/:id` | `InventoryDetail` | bulk items: modals edit, receive, issue (site only), writeoff, adjust. Individual items: count actions hidden, `ItemUnitsPanel` shown |
 | `/inventory/guard-kit` | `GuardKitPage` | static segment outranks `/inventory/:id` in RR v7 |
-| `/issuances` | `IssuancesPage` | |
+| `/issuances` | `IssuancesPage` | bulk-only issued/returned, separate unit tiles, combined outstanding explicitly includes units |
+| `/asset-units` and `/asset-units/:id` | `AssetUnitDetail` | exact code search, timeline, scoped replacement chain |
+| `/asset-labels` | `AssetLabelsPage` | filtered labels, A4 layout, test sheet, 500-cap guard |
 | `/write-offs` | `WriteOffRegister` | |
 | `/asset-types` | `AssetTypesPage` | |
 | `/payroll` | `PayrollList` | |
@@ -74,7 +76,7 @@ Not routed (dead): `pages/AssetList.js`, `pages/AssetDetail.js` (legacy `/assets
 
 Sidebar (`components/layout/Sidebar.js`) nav items and visibility:
 - Top: Dashboard, Employees, Clients, Sites, Zones*, Regions*, Allocations, Daily Logs, Reports.
-- "Assets" collapsible group: Stores (read-only for ZM), Inventory, Issuances, Write-off Register*, Asset Types*, Guard Kit*.
+- "Assets" collapsible group: Stores (read-only for ZM), Inventory, Issuances, Unit search, Labels, Write-off Register*, Asset Types*, Guard Kit*.
 - Bottom: Payroll*, Invoices*; Users (only `admin`/`director`, via `USER_MANAGEMENT_ROLES`); Settings*.
 - `*` = hidden from `zone_manager`. All other roles see everything (the `allAccess` flag is `true` for all items).
 
@@ -216,6 +218,27 @@ There is no `usePermission` hook; role checks are inline (`user?.role === 'zone_
   Register units (shows the new codes with a copy button), Write off (reason ≥ 10 chars), Replace, and a per-unit History
   modal (events). Query keys: `['asset-units', 'summary', itemId]`, `['asset-units', 'list', params]`, `['asset-unit', id]`;
   every mutation invalidates `['asset-units']`, `['asset-unit']`, `['stores']`, `['inventory']`.
+- **Phase 2 UI (individually tracked units, issued and returned by code)**:
+  - `components/employees/IssueUnitsPanel.jsx` — replaces the quantity form in the Assets tab when the picked item is individual. Typed, pasted
+    or range-expanded codes (`utils/unitCodes.js`: `RIF-DSM-0001..0010`, upper-cased, duplicates/bad ranges reported), clickable in-store units of the
+    chosen store (default: the guard's region store), server check through `POST /asset-units/lookup` (green = issuable, red = not found / not in
+    store / other item, amber = other region, never blocked), local issue date (`utils/localDate.js`, max today), submit disabled until every code
+    can be issued. Mutation `assetUnitService.issue`.
+  - `components/employees/HeldUnitsTable.jsx` — units the guard holds (code, item, kit badge, size, issue date, condition, per-unit Return), shown
+    under the count-based "Current Assets" table. Data: `active_units` of the assets overview.
+  - `components/employees/UnitHandlingList.jsx` (+ `buildUnitPayload`, `unitProblem`) — per-unit Returning / Mark Absconded / Not yet with condition
+    (good, fair, poor, damaged, lost), shared return date and receiving store (blank = the guard's region store). Used by the **Return Assets**
+    modal (units next to count lines; payload `unit_returns`, `unit_absconded`, `unit_return_date`, `unit_receiving_store_id`) and by step 2 of the
+    **offboard** wizard. An absconded departure skips step 2 and warns that every held unit is marked absconded (holder stays on record).
+  - Roles (cosmetic, the backend decides): `UNIT_ISSUE_ROLES` (admin, director, hr, zone_manager) see Return; `UNIT_ABSCOND_ROLES` (admin, director,
+    hr) also see Mark Absconded and may offboard a guard holding units. A zone manager opening the offboard wizard for a guard with units sees a note
+    to return them first or ask admin/director/HR.
+  - `ItemUnitsPanel` (InventoryDetail → Units): tiles Registered / In store / Issued / Damaged / **Lost** / **Absconded** / Written off / Value on hand
+    from the derived `ItemResponse` (`registered_count` always equals their sum), a "Held by" column, and (admin/director/hr) Return, Absconded,
+    **Recover** (lost/absconded units) and Write off (now also from lost/absconded). `InventoryList` shows "N lost · N absconded" next to individual items.
+  - Query keys invalidated after unit mutations: `['employee', id]` (covers `assets`, `assets-overview`, `issued-assets`), `['employees']`, `['inventory']`,
+    `['asset-units']`, `['asset-unit']`. Dates sent are the user's local date, never `toISOString()` (KI-19).
+  - Not click-tested in a browser (KI-56); `npm run build` passes.
 - `components/ProtectedRoute.js`.
 
 ### Forms
@@ -292,7 +315,7 @@ There is no `usePermission` hook; role checks are inline (`user?.role === 'zone_
 | `SiteDetail` | `/sites/new`, `/sites/:id` | Site form (client combobox with server search ≥2 chars, region select), tabs: info, guards (assign/transfer/remove), daily-logs; deactivation request/approve/reject/reactivate banners & modals | `GET /sites/:id`, `GET /clients?search`, `GET /regions`, `GET /allocations/sites/:id/guards`, `GET /allocations/available-guards`, `GET /sites?page_size=200`, `GET /daily-logs/sites/:id`, site + allocation mutations | RQ + local |
 | `StorePage` | `/store` | Legacy: oldest store info + summary totals; edit form | `GET/PATCH /store` | RQ |
 | `StoresPage` | `/stores` | Stores table (region + code, tracked-unit count, status); add/edit form with region select (taken regions and a second central store are disabled). Write actions only for admin/director/hr; ZM sees only stores of their zones | `GET/POST /stores`, `PATCH /stores/:id`, `GET /regions` | RQ (`['stores']`) + local |
-| `InventoryList` | `/inventory` | Items table with counts/value; filter by type/status; "Add" hidden for ZM; "Individual · CODE" badge on individually tracked items (their counts exclude units, KI-49) | `GET /inventory`, `GET /asset-types` | RQ + URL filters |
+| `InventoryList` | `/inventory` | Items table with counts/value; filter by type/status; "Add" hidden for ZM; "Individual · CODE" badge on individually tracked items (their numbers are derived from the units' statuses; store totals still exclude units, KI-49) | `GET /inventory`, `GET /asset-types` | RQ + URL filters |
 | `InventoryCreate` | `/inventory/new` | New item form incl. inline "new asset type"; admin/director/hr also get Tracking (bulk/individual), short code and (when >1 store) store select. Individual needs a short code and starts at 0 stock | `GET/POST /asset-types`, `GET /stores`, `POST /inventory` | RQ + local |
 | `InventoryDetail` | `/inventory/:id` | Item stats, transactions ledger, issuances list; modals edit/receive/issue-to-site/write-off/adjust (all hidden for ZM). Edit also changes tracking mode and short code (admin/director/hr). **Individually tracked items** hide the count actions, stats and ledger tabs and show `ItemUnitsPanel` | `GET /inventory/:id`, `/transactions`, `/issuances`, `GET /sites`, `POST /issuances`, `POST /inventory/:id/{receive,write-off,adjust}`, `PATCH` | RQ + local |
 | `IssuancesPage` | `/issuances` | Paginated issuance list with status/type filters, overdue flag, return modal | `GET /issuances/paginated`, `POST /issuances/:id/return` | RQ (`placeholderData`) + URL filters |
@@ -373,3 +396,18 @@ There is no `usePermission` hook; role checks are inline (`user?.role === 'zone_
 
 ### List response compatibility (2026-11-04)
 `unwrapListResponse` preserves pagination when a response exposes a `data` array alongside a resource key (employees). It also supports nested envelopes and bare arrays. Regression check: `node --test src/utils/response.test.mjs`.
+
+
+## Phase 3 Stage B — units, labels and totals (2026-11-06)
+
+- `/stores` displays registered (all statuses), owned, issued, lost, absconded and owned value separately. Owned means in_store + issued + damaged; lost/absconded are excluded. The legacy `/store` also displays separate lost/absconded counters.
+- Issuances issued/returned quantities are explicitly “Count items”; unit outstanding and value have their own tiles. Combined outstanding labels say “includes units”. The table remains count-item issuance rows.
+- `AssetUnitDetail` uses `assetUnitService.byCode/get`: exact code search resolves the newest visible generation, shows plain “Not found” for 403/404, and links the scoped replaced-from chain and successor. Events show dates, actor, holder, store, conditions, status changes and notes.
+- `AssetLabelsPage` uses `/asset-units/labels` with URL filters for item, store, status, code/serial search, series and serial range. Written-off rows require explicit selection. A visible “Selection truncated, narrow your selection” warning and disabled print button block partial batches above 500; the print function independently enforces this cap. Loading/error/invalid selections cannot print.
+- `LabelPrintControls` is shared with the registration/replacement result dialog, which prints the exact returned batch without refetching a broader code range. `Print test sheet` creates exactly one page of dummy SAMPLE labels (`SMP-XXX-0001` etc.) and never creates records.
+- A4 layout defaults: 3 columns × 8 rows, 63.5 × 33.9 mm labels, 12.9 mm top/bottom and 9.75 mm left/right margins. Rows, columns, dimensions and all four margins are configurable; fit and numeric validation prevent invalid pages. Valid settings persist under localStorage `securitypro.label-layout.v1`; blocked/corrupt storage falls back safely. Print at 100%, A4 portrait, no browser headers/footers.
+- Labels are text-only for manual typing: the complete unit code is the main element in bold monospace (20 pt at the default layout, scaled to fit narrower labels or longer codes). Item name is below, shortened to 48 characters and visually ellipsized to fit; size appears on its own line. SAMPLE markers remain separate from the code. No QR generation or QR dependency remains; scanning is cancelled, not planned.
+- Reconciliation cells show codes and sizes; former employees' issued units and separate lost/absconded sections appear on screen and in the cloned print report. CSV remains the backend export.
+- Unit/employee asset mutations refresh `asset-units`, `issuances`, `dashboard`, `store`, `stores` plus existing detail/inventory/employee keys.
+- Checks: `npm run build`; `node --test src/utils/labelPrinting.test.mjs src/utils/response.test.mjs`. Print checks cover calibration pagination, cap rejection before opening a window, escaping, complete codes, truncated names, size display and settings validation.
+- **Not click-tested** as admin or zone_manager. **Real A4 print not verified**. Phase 4 is not planned; unit codes are typed by hand.

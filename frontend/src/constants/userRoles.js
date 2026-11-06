@@ -19,3 +19,8 @@ export const USER_ROLE_LABELS = {
 };
 
 export const USER_MANAGEMENT_ROLES = new Set(['admin', 'director']);
+
+// Individually tracked asset units. The backend is the authority; these only decide which controls are shown.
+// Issue / return: zone managers too (their own zones). Abscond, recover and offboard-with-units: admin/director/hr only.
+export const UNIT_ISSUE_ROLES = new Set(['admin', 'director', 'hr', 'zone_manager']);
+export const UNIT_ABSCOND_ROLES = new Set(['admin', 'director', 'hr']);

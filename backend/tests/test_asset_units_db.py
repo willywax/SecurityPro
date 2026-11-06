@@ -183,8 +183,10 @@ async def _flow():
                 "issue_date": str(date.today()), "issue_condition": "good"})
             await call("POST", f"/employees/{emp_id}/assets/issue", 409, admin, json={"item_id": rid, "quantity": 1})
             overview = await call("GET", f"/employees/{emp_id}/assets/overview", 200, admin)
-            offered = {i["item_id"] for i in overview["available_inventory"]}
-            assert torch["id"] in offered and rid not in offered
+            offered = {i["item_id"]: i for i in overview["available_inventory"]}
+            # Phase 2: individual items are offered too, flagged so the UI picks units instead of a quantity
+            assert offered[torch["id"]]["tracking_mode"] == "bulk"
+            assert offered[rid]["tracking_mode"] == "individual" and offered[rid]["available_count"] == 0
 
             # ── registration ──────────────────────────────────────────────────
             def reg(item=rid, store=store_a["id"], qty=1, **extra):
@@ -210,8 +212,8 @@ async def _flow():
             r = await call("POST", "/asset-units/register", 201, admin, json=reg(store=central["id"], series_region_code="dsm", qty=2))
             assert r["codes"] == ["RIF-DSM-0004", "RIF-DSM-0005"]   # same series continues from a regionless store
             central_unit = r["units"][0]
-            # Phase 1 does not touch the count fields
-            assert counts(await call("GET", f"/inventory/{rid}", 200, admin)) == (0, 0, 0)
+            # Phase 2: an individual item's numbers are derived from unit statuses (the stored count fields stay 0)
+            assert counts(await call("GET", f"/inventory/{rid}", 200, admin)) == (5, 0, 0)
 
             # parallel registrations never collide
             results = await asyncio.gather(*[
@@ -275,7 +277,8 @@ async def _flow():
             assert [e["event_type"] for e in r["events"]] == ["registered", "written_off"]
             assert r["events"][-1]["from_status"] == "in_store" and r["events"][-1]["notes"] == reason
             await call("POST", f"/asset-units/{uid}/write-off", 409, admin, json={"reason": reason})   # already written off
-            assert counts(await call("GET", f"/inventory/{rid}", 200, admin)) == (0, 0, 0)
+            it = await call("GET", f"/inventory/{rid}", 200, admin)      # derived: registered == sum of the status counts
+            assert it["registered_count"] == sum(it["unit_counts"].values()) and it["issued_count"] == 1
 
             async with AsyncSessionLocal() as db:    # damaged units can be written off
                 await db.execute(update(AssetUnit).where(AssetUnit.org_id == org_id, AssetUnit.unit_code == "RIF-DSM-0002")

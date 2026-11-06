@@ -723,18 +723,30 @@ const AssetReconciliationReport = () => {
         </header>
         <div><h2 className="font-semibold">Summary</h2>
           <table className="w-full text-sm border-collapse mt-2"><thead><tr>
-            {['Asset Item', 'Employees With Item', 'Total Units Outstanding'].map(label => <th key={label} className="border p-2 text-left">{label}</th>)}
-          </tr></thead><tbody>{report.summary.per_item.map(item => <tr key={item.item_id}><td className="border p-2">{item.item_name}</td><td className="border p-2">{item.employees_with_item} employees</td><td className="border p-2">{item.total_outstanding_qty} units</td></tr>)}</tbody>
-          <tfoot><tr><td colSpan={3} className="border p-2 font-medium">{report.summary.total_employees} employees in report</td></tr></tfoot></table>
+            {['Asset Item', 'Employees With Item', 'Outstanding in employee table', 'Units with former employees', 'Lost units', 'Absconded units'].map(label => <th key={label} className="border p-2 text-left">{label}</th>)}
+          </tr></thead><tbody>{report.summary.per_item.map(item => <tr key={item.item_id}><td className="border p-2">{item.item_name}</td><td className="border p-2">{item.employees_with_item} employees</td><td className="border p-2">{item.total_outstanding_qty}</td>{[item.former_employee_units, item.lost_units, item.absconded_units].map((value, index) => <td key={index} className="border p-2">{value ?? 0}</td>)}</tr>)}</tbody>
+          <tfoot><tr><td colSpan={6} className="border p-2 font-medium">{report.summary.total_employees} employees in report</td></tr></tfoot></table>
         </div>
         {employees.length === 0 ? <p>No eligible employees found in {report.filters_used.zone_name}</p> :
           <div className="report-table-scroll overflow-x-auto"><table className="w-full text-sm border-collapse" aria-label="Employee asset reconciliation"><thead><tr>
             {['#', 'Guard No', 'Name', 'Phone', 'Region', 'Site', ...selected.map(item => item.item_name), 'Held', 'Missing'].map((label, index) => <th key={index} className="border p-2 text-left">{label}</th>)}
           </tr></thead><tbody>{employees.map((employee, index) => <tr key={employee.employee_id} className={employee.assets_missing_count === 0 ? 'bg-white' : employee.assets_held_count <= 1 ? 'bg-red-50' : 'bg-amber-50'}>
             {[index + 1, employee.guard_no, `${employee.first_name} ${employee.last_name}`, employee.phone_1, employee.region_name, employee.site_name].map((value, i) => <td key={i} className="border p-2">{value || '—'}</td>)}
-            {selected.map(item => { const asset = employee.assets[item.item_id]; return <td key={item.item_id} className={cn('border p-2 whitespace-nowrap', asset.has_asset ? 'asset-held text-green-700' : 'asset-missing text-red-700')} aria-label={asset.has_asset ? `${item.item_name}: ${asset.quantity}` : `${item.item_name}: missing`}>{asset.has_asset ? `✅ ${asset.quantity}` : '❌'}</td>; })}
+            {selected.map(item => { const asset = employee.assets[item.item_id]; return <td key={item.item_id} className={cn('border p-2 whitespace-nowrap', asset.has_asset ? 'asset-held text-green-700' : 'asset-missing text-red-700')} aria-label={asset.has_asset ? `${item.item_name}: ${asset.quantity}` : `${item.item_name}: missing`}>{asset.has_asset ? `✅ ${asset.quantity}` : '❌'}{asset.unit_codes?.length > 0 && <div className="font-mono text-xs whitespace-normal">{asset.unit_codes.map(u => <div key={u.code}>{u.code}{u.size && ` (${u.size})`}</div>)}</div>}</td>; })}
             <td className="border p-2">{employee.assets_held_count}/{selected.length}</td><td className="border p-2">{employee.assets_missing_count}</td>
           </tr>)}</tbody></table></div>}
+        <section><h2 className="font-semibold">Units issued to former employees</h2>
+          {report.former_employee_units?.length ? <ul className="space-y-3">{report.former_employee_units.map(employee => <li key={employee.employee_id} className="border p-2">
+            <p>{employee.guard_no} · {employee.first_name} {employee.last_name} · {employee.employment_status} · {employee.phone_1} · {employee.region_name}</p>
+            {employee.units.map(unit => <p key={unit.unit_id}>{unit.item_name}: <span className="font-mono">{unit.unit_code}</span>{unit.size && ` (${unit.size})`} · Issued: {unit.issue_date || '—'}</p>)}
+          </li>)}</ul> : <p>None</p>}
+        </section>
+        {['lost', 'absconded'].map(status => <section key={status}><h2 className="font-semibold capitalize">{status} units</h2>
+          {report.lost_absconded_units?.some(unit => unit.status === status) ? <ul className="space-y-2">{report.lost_absconded_units.filter(unit => unit.status === status).map(unit => <li key={unit.unit_id} className="border p-2">
+            <p><span className="font-mono">{unit.unit_code}</span> · {unit.item_name}{unit.size && ` (${unit.size})`}</p>
+            <p>Holder: {unit.holder_name || '—'} · Store: {unit.store_name || '—'} · {unit.region_name} · {unit.zone_name} · Date: {unit.event_date || '—'}</p>
+          </li>)}</ul> : <p>None</p>}
+        </section>)}
         <footer className="text-sm font-medium">Total: {report.summary.total_employees} employees</footer>
       </section>
     </>}

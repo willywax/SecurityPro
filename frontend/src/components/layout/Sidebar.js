@@ -36,13 +36,15 @@ const assetsSubNav = [
   { name: 'Stores', href: '/stores', icon: Store },
   { name: 'Inventory', href: '/inventory', icon: Package },
   { name: 'Issuances', href: '/issuances', icon: PackageCheck },
+  { name: 'Unit search', href: '/asset-units', icon: Package },
+  { name: 'Labels', href: '/asset-labels', icon: Tag },
   { name: 'Write-off Register', href: '/write-offs', icon: TrendingDown },
   { name: 'Asset Types', href: '/asset-types', icon: Tag },
   { name: 'Guard Kit', href: '/inventory/guard-kit', icon: ShieldCheck },
 ];
 
 const zoneManagerAssetsSubNav = assetsSubNav.filter(
-  item => item.href === '/stores' || item.href === '/inventory' || item.href === '/issuances'
+  item => ['/stores', '/inventory', '/issuances', '/asset-units', '/asset-labels'].includes(item.href)
 );
 
 // allAccess: true = visible to all roles

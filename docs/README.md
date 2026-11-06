@@ -31,8 +31,8 @@ Where code and docs disagree, the code wins — fix the doc.
 reference behind them. Agent entry point: `CLAUDE.md` at the repo root.
 
 ## Last Updated
-2026-11-06 — individual asset tracking Phase 1: Alembic head is `c9e1a3b5d7f2` (25 migration files), 13 test files (2 new),
-KI-01 … KI-51. Earlier (2026-11-03 setup refresh): head `b8d2f0a4c6e1`, 11 test files, KI-01 … KI-47. The stats table below was
+2026-11-06 — individual asset tracking Phase 2 (backend + frontend): Alembic head is `d5b8e1f3a7c4` (26 migration files), 15 test files (2 new),
+KI-01 … KI-56. Earlier the same day (Phase 1): head `c9e1a3b5d7f2`, 13 test files, KI-01 … KI-51. Earlier (2026-11-03 setup refresh): head `b8d2f0a4c6e1`, 11 test files, KI-01 … KI-47. The stats table below was
 generated 2026-09-29 at commit `15c8d3f` and is approximate where it disagrees.
 
 ## Codebase Stats
@@ -43,8 +43,8 @@ generated 2026-09-29 at commit `15c8d3f` and is approximate where it disagrees.
 | Total DB tables | 39 | + `alembic_version`; 2 more legacy models (`assets`, `asset_issuances`) whose tables were dropped |
 | Total API endpoints | 151 | registered (148 in 22 routers + 3 in `server.py`); 8 more in the unregistered `routers/assets.py` |
 | Total frontend pages | 38 page components | 36 routed (+ `/settings` placeholder), `ZoneManagerDashboard` rendered inside `/dashboard`, `AssetList`/`AssetDetail` unrouted |
-| Alembic migrations | 25 (was 19) | linear chain, head `c9e1a3b5d7f2` |
-| Known issues logged | 51 (KI-01 … KI-51) | plus tech-debt and performance sections |
+| Alembic migrations | 26 (was 19) | linear chain, head `d5b8e1f3a7c4` |
+| Known issues logged | 56 (KI-01 … KI-56) | plus tech-debt and performance sections |
 
 ## Related files outside `docs/`
 - `DEPLOYMENT_GUIDE.md` — Cloud Run deployment (scripts: `deploy.ps1`, `deploy.sh`, `quick-update.ps1`).

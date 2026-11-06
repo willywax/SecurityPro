@@ -95,7 +95,7 @@ const IssuancesPage = () => {
   const returnMutation = useMutation({
     mutationFn: ({ id, data }) => issuanceService.return(id, data),
     onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ['issuances'] });
+      ['asset-units', 'issuances', 'dashboard', 'store', 'stores'].forEach(key => queryClient.invalidateQueries({ queryKey: [key] }));
       queryClient.invalidateQueries({ queryKey: ['inventory'] });
       toast.success('Return recorded');
       setReturning(null);
@@ -204,16 +204,18 @@ const IssuancesPage = () => {
       </div>
 
       {(zonesError || regionsError || assetTypesError) && <p role="alert" className="text-sm text-red-600">Some filter options could not be loaded. Please reload to try again.</p>}
-      <div className="grid grid-cols-2 lg:grid-cols-4 gap-4" aria-busy={isFetching}>
+      <p className="text-sm text-slate-500">Issued/returned tiles and the table cover count items only. Outstanding includes individually tracked units under the selected filters.</p>
+      <div className="grid grid-cols-2 lg:grid-cols-3 gap-4" aria-busy={isFetching}>
         {[
-          ['Total Issued', 'total_issued'], ['Outstanding', 'total_outstanding'],
-          ['Returned', 'total_returned'], ['Value Outstanding (TZS)', 'total_value_outstanding'],
+          ['Count items: issued', 'total_issued'], ['Count items: returned', 'total_returned'],
+          ['Units: outstanding', 'unit_outstanding'], ['Units: value outstanding (TZS)', 'unit_value_outstanding'],
+          ['Outstanding (includes units)', 'total_outstanding'], ['Value outstanding (includes units, TZS)', 'total_value_outstanding'],
         ].map(([label, key]) => (
           <Card key={key}><CardContent className="pt-5">
             <p className="text-sm text-slate-500">{label}</p>
             <p className="text-2xl font-semibold text-slate-900">
               {issuanceData?.summary && !invalidDateRange && !isError
-                ? Number(issuanceData.summary[key]).toLocaleString('en-TZ', key === 'total_value_outstanding' ? { minimumFractionDigits: 2, maximumFractionDigits: 2 } : {})
+                ? Number(issuanceData.summary[key]).toLocaleString('en-TZ', key.includes('value_outstanding') ? { minimumFractionDigits: 2, maximumFractionDigits: 2 } : {})
                 : '—'}
             </p>
           </CardContent></Card>
@@ -229,7 +231,7 @@ const IssuancesPage = () => {
       ) : issuances.length === 0 ? (
         <Card><CardContent className="py-12 text-center">
           <PackageCheck className="w-10 h-10 text-slate-300 mx-auto mb-3" />
-          <p className="text-slate-500">No issuances found</p>
+          <p className="text-slate-500">No count-item issuance rows found</p>
         </CardContent></Card>
       ) : (
         <>

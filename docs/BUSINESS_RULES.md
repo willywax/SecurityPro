@@ -1,5 +1,5 @@
 ---
-last_updated: 2026-11-05
+last_updated: 2026-11-06
 generated_by: codebase analysis
 status: auto-generated — keep in sync when making changes
 ---
@@ -202,12 +202,13 @@ Files: `backend/routers/inventory.py`, `issuances.py`, `guard_kit.py`, `asset_ty
 - **Guard kit**: org-wide list of inventory items every guard should hold, each `is_required` or optional;
   an item can appear once. Manage: admin/director/hr; delete: admin/director.
 
-#### Individual asset tracking (Phase 1: registration only)
-Files: `routers/asset_units.py`, `routers/stores.py`, `utils/asset_units.py`. Issuing/returning units, label printing, reports and
-scanning are later phases (KI-49, KI-50).
+#### Individual asset tracking (Phase 1 registration, Phase 2 issue/return)
+Files: `routers/asset_units.py`, `routers/stores.py`, `utils/asset_units.py` (pure rules), `utils/asset_unit_ops.py` (DB operations shared with the
+employee bulk-return and offboard); `utils/asset_unit_reports.py` (Phase 3 read-only reporting: reconciliation sections, issuance/dashboard totals).
+Unit codes are typed by hand. Scanning is cancelled; Phase 4 is not planned. Phase 3 includes text label printing, calibration, unit history and code search (backend and Stage B UI implemented locally).
 - **Tracking mode**: an item is `bulk` (default; all rules above unchanged) or `individual`. An item may become `individual` only with
   `current_count = 0`, `issued_count = 0`, no issuance history and a `short_code` (409); it cannot go back to `bulk` once it has units.
-  For individual items receive / issue / return / write-off / adjust return **409**; their count fields stay 0.
+  For individual items receive / issue / return / write-off / adjust return **409**; the stored count fields stay 0 (the numbers shown are derived, see Totals).
 - **Codes**: `SHORT-REGION-0001`: item `short_code` (2–4 letters, unique per org) + series region code (2–4 letters, unique per org,
   from `regions.region_code`) + serial, 4 digits growing to 5 after 9999. Both codes are immutable once any unit uses them and a used
   series code is never reassigned.
@@ -216,15 +217,47 @@ scanning are later phases (KI-49, KI-50).
 - **Registration**: `POST /asset-units/register` creates N units in one transaction and returns their codes. Serials come from one atomic
   counter upsert per (item, series), so parallel registrations never collide and there are no gaps; never max+1.
 - **One live unit per code per org** (DB partial unique index): a code is free again only when its unit is `written_off`.
-- **Statuses**: in_store, issued, damaged, lost, absconded, written_off. In Phase 1 the only transition is `in_store`/`damaged` → `written_off`
-  (admin/director/hr, reason of at least 10 characters, holder cleared, event written, count fields untouched). Issued, lost and absconded
-  units cannot be written off yet.
+- **Statuses**: in_store, issued, damaged, lost, absconded, written_off. Transitions: `in_store → issued` (issue) · `issued → in_store | damaged | lost`
+  (return) · `issued → absconded` (abscond) · `lost | absconded → in_store | damaged` (recovery) · `in_store | damaged | lost | absconded → written_off`.
+  An `issued` unit can never be written off directly: return it, or mark it lost/absconded, first. Every change writes an event.
+- **Issue** (`POST /asset-units/issue`): by unit code (typed, pasted or a range expanded by the client), to an active/rehired employee or a site, **all or
+  nothing** in one transaction. Only `in_store` units are issuable, otherwise 409 naming every offending code. Rows are locked `FOR UPDATE ORDER BY id`, so
+  of two concurrent issues of one unit exactly one wins. The `issue_date` is the client's local date: required, never defaulted, rejected when in the future.
+  The issuing store is the unit's own store; the guard's region store is only the UI's default for picking units. **Cross-region issuing is allowed and
+  never blocked**; `cross_region` is recorded on the `issued` event when both the unit's store region and the holder's region are known and differ.
+- **Return** (`POST /asset-units/return`): good|fair → `in_store`, poor|damaged → `damaged` (unit condition `poor`, the event keeps `damaged`), lost → `lost`.
+  The receiving store defaults to the guard's region store (else the unit's store) and can be changed; a lost unit keeps its store. `return_date` ≥ the unit's
+  issue date and not in the future. Holder cleared (event keeps it). **Recovery**: lost and absconded units can be returned by admin/director/hr (event
+  `recovered`, same mapping, `lost` rejected).
+- **Absconded**: marks the units `absconded` and **keeps the holder** (and issue date) for the record; admin/director/hr only. Bulk-return `unit_absconded` and
+  the offboard use the same operation. They do not write `written_off_register` rows or touch counts (those are the bulk side).
+- **Offboard with units**: units are returned and/or absconded in the same transaction as the rest of the offboard. An `absconded` departure marks every
+  unit the guard still holds absconded. Any offboard that touches units (including that automatic abscond) is admin/director/hr only and is refused
+  before any write. Units not mentioned on other departures stay `issued` and are reported as `units_outstanding`.
+- **Roles**: issue/return = admin, director, hr and zone_manager (ZM: guard in their zones, unit/receiving store in their zones, employees only — site-held
+  units are admin/director/hr); abscond, recover and offboard-with-units = admin, director, hr; site_manager has no access. Units are not mirrored into
+  `inventory_issuances` (the unit event log is their history), so the issuances summary, the dashboard counter, store totals and the asset reconciliation
+  report **read `asset_units` directly** (Phase 3, below).
+- **Where issued units are counted (Phase 3)**: *outstanding units* = status `issued`. The issuances summary adds them to `total_outstanding` /
+  `total_value_outstanding` (also shown alone as `unit_outstanding`), the admin dashboard adds them to `outstanding_assets`, and store totals add
+  `in_store + issued + damaged` units by the unit's own store (lost and absconded are separate counters, never added). Scoping: issued and absconded
+  units belong to the **holder's** region/zone; a lost unit has no holder, so it belongs to its **store's** zone; the central store is in no zone.
+  Zone managers only get the units that fall in their zones. Value = unit cost, else the item's cost, else 0.
+- **Asset reconciliation report with units**: per employee the unit codes (and size) held; only `issued` units of active/rehired employees count as held.
+  Units issued to employees who have since left are listed in their own section ("Issued to former employees", by the holder's zone), and lost/absconded
+  units in a third ("Lost and absconded units": absconded by the holder's zone, lost by the store's zone). A zone manager sees every unit held by their
+  own guards even if the unit's store is in another zone.
+- **Guard kit / profile completion**: an individually tracked kit item counts as held when the guard holds **at least one `issued` unit** of it. Lost and
+  absconded units do not count. Same rule in the overview, the completion score, the employee list kit score and the `kit_status` filter.
 - **Replacement**: `POST /asset-units/{id}/replace` registers a new physical unit that reuses a written-off unit's exact code
   (`generation + 1`, `replaces_unit_id` set). Refused unless the old unit is `written_off`, the newest generation, and not already replaced.
   History (events, replacement chain) is keyed on the unit id, never the code.
-- **Totals**: store/inventory totals and dashboards exclude units until Phase 4; use `GET /asset-units/summary` for per-store, per-status counts.
-- **Access**: write = admin/director/hr; zone_manager read-only for stores/units whose store region is in their zones (the central store is
-  outside every zone); site_manager has no access.
+- **Derived counts** (item list/detail): for individual items `current_count = in_store + issued + damaged`, `issued_count = issued`, `available_count = in_store`,
+  `written_off_count = written_off`; `lost` and `absconded` are shown as their own counts and are in none of those; `total_value` covers the same statuses as
+  `current_count`; `registered_count` (every unit row) always equals the sum of `unit_counts`. Store totals (`GET /store`, `/stores`), the dashboard counter,
+  the issuances summary and the reconciliation report include units since Phase 3 (KI-49 closed); `GET /asset-units/summary` gives per-store, per-status counts.
+- **Access**: registration, replacement, write-off and store management = admin/director/hr; zone_manager reads stores/units whose store region is in their
+  zones (the central store is outside every zone) and issues/returns as above; site_manager has no access.
 
 ### Payroll
 File: `backend/routers/payrolls.py`
@@ -380,6 +413,17 @@ Always `completed` on creation.
                   └──► absconded                                        (bulk-return / offboard)
  The generic POST /issuances/{id}/return updates `status` only; return_status stays 'pending'.
  Write-off with reference_issuance_id sets status=lost (only if status was 'active').
+```
+
+### Asset unit (`asset_units.status`, individually tracked items)
+```
+ in_store ──issue──► issued ──return good/fair──► in_store
+    ▲  │                │  ├──return poor/damaged──► damaged
+    │  │                │  ├──return lost──────────► lost
+    │  │                │  └──abscond (hr+)────────► absconded   (holder kept)
+    │  └─ write-off     └─ NOT directly writable (return / lost / absconded first)
+    └── recovery (hr+): lost | absconded ──return good/fair──► in_store ; ──poor/damaged──► damaged
+ in_store | damaged | lost | absconded ──write-off (hr+, reason ≥ 10 chars)──► written_off (terminal; the code can be reused by a replacement)
 ```
 
 ### Payroll (`payrolls.status`)

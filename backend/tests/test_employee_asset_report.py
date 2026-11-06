@@ -18,6 +18,8 @@ from pydantic import BaseModel as PydanticModel, Field, model_validator
 from sqlalchemy import Boolean, Column, Date, Integer, String, Uuid, and_, or_, create_engine, func, select
 from sqlalchemy.orm import Session, declarative_base
 
+from utils.asset_unit_reports import format_unit_cell, unit_csv_sections  # pure helpers, used as-is by the endpoint
+
 Base = declarative_base()
 
 def model(name, **columns):
@@ -57,8 +59,16 @@ class AssetReportTest(unittest.IsolatedAsyncioTestCase):
             return self.token
         async def get_zone_ids_for_user(*args):
             return self.allowed
+        self.unit_payload = {"individual_item_ids": [], "held": {}, "former_employees": [], "lost_absconded": []}
+        self.unit_call = None
+
+        async def load_unit_report(db, org_id, **kwargs):
+            # The real loader needs PostgreSQL models; tests/test_asset_unit_reports_db.py covers it end to end.
+            self.unit_call = kwargs
+            return self.unit_payload
         namespace = dict(globals(), router=APIRouter(), get_db=get_db, get_token_data=get_token_data,
-                         get_zone_ids_for_user=get_zone_ids_for_user, AsyncSession=object)
+                         get_zone_ids_for_user=get_zone_ids_for_user, AsyncSession=object,
+                         load_unit_report=load_unit_report, READ_ROLES={"admin", "director", "hr", "zone_manager"})
         source = Path(__file__).resolve().parents[1] / "routers" / "reports.py"
         tree = ast.parse(source.read_text(encoding="utf-8"))
         names = {"EmployeeAssetReportRequest", "reconciliation_csv", "generate_employee_asset_report"}
@@ -185,6 +195,57 @@ class AssetReportTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((await self.report(item_ids=[str(uid(999))])).status_code,404)
         response=await self.report(item_ids=[str(uid(40)),str(uid(40))])
         self.assertEqual(len(response.json()["filters_used"]["items"]),1)
+
+    async def test_site_manager_is_denied_before_anything_is_read(self):
+        self.token["role"]="site_manager"
+        self.allowed=None  # what get_zone_ids_for_user returns for that role: full access
+        self.assertEqual((await self.report()).status_code,403)
+        self.assertEqual((await self.report(format="csv")).status_code,403)
+        self.assertIsNone(self.unit_call)
+
+    async def test_unit_codes_sections_summary_and_csv(self):
+        # Cap (41) is individually tracked: employee 30 holds one unit; 34 (inactive) and 36 hold none in the rows.
+        self.unit_payload={
+            "individual_item_ids":[uid(41)],
+            "held":{(uid(30),uid(41)):{"units":[{"code":"CAP-ARU-0001","size":"L"},{"code":"CAP-ARU-0002","size":None}],
+                                       "issue_date":date(2026,2,1)}},
+            "former_employees":[{"employee_id":str(uid(34)),"employee_code":"EMP34","guard_no":"G34","first_name":"Test",
+                                 "last_name":"34","phone_1":"0712345678","employment_status":"inactive",
+                                 "region_name":"Arusha","zone_name":"North",
+                                 "units":[{"unit_id":"u1","unit_code":"CAP-ARU-0003","item_id":str(uid(41)),"item_name":"Cap",
+                                           "size":"M","issue_date":"2026-01-02"}]}],
+            "lost_absconded":[{"unit_id":"u2","unit_code":"CAP-ARU-0004","item_id":str(uid(41)),"item_name":"Cap","size":None,
+                               "status":"lost","holder_type":None,"holder_name":None,"store_name":"Store A",
+                               "region_name":"Arusha","zone_name":"North","issue_date":None,"event_date":"2026-03-01"},
+                              {"unit_id":"u3","unit_code":"CAP-ARU-0005","item_id":str(uid(41)),"item_name":"Cap","size":None,
+                               "status":"absconded","holder_type":"employee","holder_name":"=Evil","store_name":"Store A",
+                               "region_name":"Arusha","zone_name":"North","issue_date":"2026-01-05","event_date":"2026-03-02"}],
+        }
+        data=(await self.report()).json()
+        by_id={e["employee_id"]:e for e in data["employees"]}
+        cap=by_id[str(uid(30))]["assets"][str(uid(41))]
+        self.assertEqual((cap["has_asset"],cap["quantity"],cap["issue_date"]),(True,2,"2026-02-01"))
+        self.assertEqual([u["code"] for u in cap["unit_codes"]],["CAP-ARU-0001","CAP-ARU-0002"])
+        self.assertNotIn("unit_codes",by_id[str(uid(30))]["assets"][str(uid(40))])  # bulk entries keep their old shape
+        self.assertEqual(by_id[str(uid(31))]["assets"][str(uid(41))]["quantity"],0)  # an individual item ignores count issuances
+        cap_summary=data["summary"]["per_item"][1]
+        self.assertEqual((cap_summary["tracking_mode"],cap_summary["former_employee_units"],cap_summary["lost_units"],
+                          cap_summary["absconded_units"]),("individual",1,1,1))
+        self.assertEqual(data["summary"]["per_item"][0]["tracking_mode"],"bulk")
+        self.assertEqual(len(data["former_employee_units"]),1)
+        self.assertEqual(len(data["lost_absconded_units"]),2)
+        # Only active/rehired employees' units are requested for the main rows; zone/region are passed through.
+        self.assertEqual(set(self.unit_call["active_employee_ids"]),{uid(n) for n in (30,31,32,33,36)})
+        self.assertEqual(self.unit_call["zone_id"],uid(10))
+        rows=list(csv.reader(io.StringIO((await self.report(format="csv")).text.lstrip("﻿"))))
+        row=next(r for r in rows if r[0]=="G30")
+        self.assertEqual(row[6:],["Yes - 3","Yes - 2: CAP-ARU-0001 (L), CAP-ARU-0002","2","0"])
+        titles=[r[0] for r in rows if len(r)==1]
+        self.assertEqual(titles,["Issued to former employees","Lost and absconded units"])
+        former=next(r for r in rows if r and r[0]=="G34" and len(r)==7)
+        self.assertEqual(former[6],"Cap: CAP-ARU-0003 (M)")
+        absconded=next(r for r in rows if r and r[0]=="CAP-ARU-0005")
+        self.assertEqual(absconded[4],"'=Evil")  # formula injection is neutralised in the new sections too
 
     async def test_cross_tenant_records_are_excluded(self):
         self.session.get(Employee,uid(30)).org_id=uid(99)

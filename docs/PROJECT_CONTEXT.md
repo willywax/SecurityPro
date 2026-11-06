@@ -25,7 +25,7 @@ it or ask Claude Code to read it. Do not guess.** Items marked "Unverified" are 
 | Default branch | `emergent` (also current). `main` is stale (19+ commits behind). |
 | Snapshot commit | `f7857e6` "feat: site manager role, events, employee status history; refresh docs" (2026-11-03) |
 | Git state at snapshot | Local `emergent` is 24 commits ahead of `origin/emergent`: **not pushed yet**. Production migration `b8d2f0a4c6e1` **not run** on Neon. |
-| Alembic head | `c9e1a3b5d7f2` (25 migration files, single linear chain; `c9e1a3b5d7f2` individual asset tracking Phase 1 is local only, not run on Neon) |
+| Alembic head | `d5b8e1f3a7c4` (26 migration files, single linear chain; `c9e1a3b5d7f2` (individual asset tracking Phase 1) and `d5b8e1f3a7c4` (Phase 2) are local only, not run on Neon) |
 | Size | About 39 tables, 24 routers in `backend/routers/`, 39 page components in `frontend/src/pages/`. Endpoint count (about 151 before site-manager/events work) is Unverified now. |
 | Language of UI | English. No Swahili strings were found in the code. |
 
@@ -198,7 +198,7 @@ Run from the repo root in **Git Bash** on Windows. **Always** export the test DB
 | Install backend | `cd backend && pip install -r requirements.txt` (venv at `backend/venv`) | not verified (a clean install was never completed; CI install also unverified) |
 | Install frontend | `cd frontend && npm install` | not verified |
 | Migrate | `cd backend && venv/Scripts/alembic.exe upgrade head` | verified (full chain builds from scratch) |
-| Check single head | `venv/Scripts/alembic.exe heads` (must print only `c9e1a3b5d7f2`) | verified |
+| Check single head | `venv/Scripts/alembic.exe heads` (must print only `d5b8e1f3a7c4`) | verified |
 | Roll back one | `venv/Scripts/alembic.exe downgrade -1` then `upgrade head` | verified for the latest migration only |
 | Offline tests | `venv/Scripts/python.exe -m pytest tests/test_daily_logs_two_shift.py tests/test_daily_logs_list.py tests/test_issuance_filters.py tests/test_employee_status_history.py tests/test_site_manager_scope.py tests/test_asset_unit_rules.py tests/test_asset_units_db.py -q` | verified: 66 passed, 1 skipped (opt-in test) on 2026-11-06 |
 | Run backend | `venv/Scripts/python.exe -m uvicorn server:app --port 8000 --reload` (startup seeds the test DB) | verified |
@@ -386,3 +386,8 @@ Show me the plan and wait for approval before coding.
 - Site-manager UI flows were verified by build and backend HTTP tests, not by clicking through in a browser.
 - `docs/KNOWN_ISSUES.md` and some docs carry older "last verified" dates (2026-09-29) for sections not touched since.
 - Swahili/local terms used by the owner's staff: none are in the code; unknown.
+
+
+## Manual unit-code entry decision (2026-11-06)
+
+Unit codes are typed by hand. Scanning is cancelled and Phase 4 is **not planned**; do not build a scanning feature or “Verify kit” scan workflow. Labels are text-only: large bold monospace unit code, truncated item name and size below. QR generation and the qrcode dependency have been removed from source, package.json and the lockfile. Keep the configurable A4 layout, saved settings, SAMPLE calibration page and visible 500-label truncation warning that blocks partial printing. Browser click-through and real A4 printing remain unverified (KI-61/KI-62).

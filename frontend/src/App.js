@@ -19,6 +19,8 @@ import InventoryList from './pages/InventoryList';
 import InventoryCreate from './pages/InventoryCreate';
 import InventoryDetail from './pages/InventoryDetail';
 import IssuancesPage from './pages/IssuancesPage';
+import AssetUnitDetail from './pages/AssetUnitDetail';
+import AssetLabelsPage from './pages/AssetLabelsPage';
 import WriteOffRegister from './pages/WriteOffRegister';
 import AssetTypesPage from './pages/AssetTypesPage';
 import GuardKitPage from './pages/GuardKitPage';
@@ -82,6 +84,9 @@ function App() {
             <Route path="/inventory/new" element={<InventoryCreate />} />
             <Route path="/inventory/:id" element={<InventoryDetail />} />
             <Route path="/issuances" element={<IssuancesPage />} />
+            <Route path="/asset-units" element={<AssetUnitDetail />} />
+            <Route path="/asset-units/:id" element={<AssetUnitDetail />} />
+            <Route path="/asset-labels" element={<AssetLabelsPage />} />
             <Route path="/write-offs" element={<WriteOffRegister />} />
             <Route path="/asset-types" element={<AssetTypesPage />} />
             <Route path="/inventory/guard-kit" element={<GuardKitPage />} />

@@ -25,9 +25,16 @@ from models.enums import (
     Gender, MaritalStatus, EmploymentStatus, IDType, ContractStatus, Relationship, DepartureReason,
     AvailabilityStatus, EmployeeType, ACTIVE_EMPLOYMENT_STATUSES, FORMER_EMPLOYMENT_STATUSES,
 )
-from models.inventory import InventoryIssuance, InventoryItem, AssetType, InventoryTransaction, WrittenOffRegister, GuardKitItem
+from models.inventory import (
+    InventoryIssuance, InventoryItem, AssetType, InventoryTransaction, WrittenOffRegister, GuardKitItem, AssetUnit, Store,
+)
 from models.allocation import EmployeeSiteAllocation
-from utils.asset_units import ensure_count_based
+from middleware.store_scope import store_scope_condition
+from utils.asset_unit_ops import ReturnEntry, abscond_units, held_unit_item_ids, return_units
+from utils.asset_units import (
+    ISSUE_ROLES, TRACKING_INDIVIDUAL, WRITE_ROLES, ensure_count_based, ensure_return_date_valid, require_abscond_role,
+    require_issue_role,
+)
 from utils.auth import get_token_data
 from services.employee_status import log_status_change, status_value
 from routers.guard_kit import build_kit_summary, GUARD_KIT_MANAGE_ROLES
@@ -496,17 +503,36 @@ class AvailableInventoryItemResponse(BaseModel):
     item_id: UUID
     item_name: str
     asset_type_name: Optional[str] = None
-    available_count: int
+    available_count: int            # individual items: units currently in_store (zone managers: in their zones)
     unit_cost: Optional[float] = None
     is_kit_item: bool = False
     is_required_kit: bool = False
     already_issued_to_employee: bool = False
+    tracking_mode: str = "bulk"     # individual items are issued by unit code (POST /asset-units/issue), not quantity
+    short_code: Optional[str] = None
+
+
+class HeldUnitResponse(BaseModel):
+    """One individually tracked unit currently held (status issued) by the employee."""
+    unit_id: UUID
+    unit_code: str
+    item_id: UUID
+    item_name: Optional[str] = None
+    asset_type_name: Optional[str] = None
+    size: Optional[str] = None
+    condition: str
+    issue_date: Optional[date] = None
+    store_id: UUID
+    store_name: Optional[str] = None
+    is_kit_item: bool = False
+    is_required_kit: bool = False
 
 
 class AssetsOverviewResponse(BaseModel):
     active_issuances: List[AssetIssuanceResponse]
     kit_summary: KitSummaryResponse
     available_inventory: List[AvailableInventoryItemResponse]
+    active_units: List[HeldUnitResponse] = []
 
 
 class IssueAssetToEmployeeRequest(BaseModel):
@@ -543,6 +569,17 @@ class AbscondedItem(BaseModel):
     notes: Optional[str] = None
 
 
+class UnitReturnItem(BaseModel):
+    unit_id: UUID
+    condition: str                  # good|fair|poor|damaged|lost
+    notes: Optional[str] = None
+
+
+class UnitAbscondedItem(BaseModel):
+    unit_id: UUID
+    notes: Optional[str] = None
+
+
 class OffboardRequest(BaseModel):
     departure_reason: DepartureReason
     last_working_date: date
@@ -550,11 +587,22 @@ class OffboardRequest(BaseModel):
     end_active_contract: bool = True
     asset_returns: List[ReturnItem] = []
     asset_absconded: List[AbscondedItem] = []
+    # Individually tracked units (Phase 2). Any unit action, including the automatic abscond of an absconded
+    # departure, is admin/director/hr only. unit_return_date defaults to last_working_date; it is the client's local date.
+    unit_returns: List[UnitReturnItem] = []
+    unit_absconded: List[UnitAbscondedItem] = []
+    unit_return_date: Optional[date] = None
+    unit_receiving_store_id: Optional[UUID] = None
 
 
 class BulkReturnRequest(BaseModel):
     returns: List[ReturnItem] = []
     absconded: List[AbscondedItem] = []
+    # Individually tracked units (Phase 2). unit_return_date is required when any unit entry is present.
+    unit_returns: List[UnitReturnItem] = []
+    unit_absconded: List[UnitAbscondedItem] = []
+    unit_return_date: Optional[date] = None
+    unit_receiving_store_id: Optional[UUID] = None
 
 
 class RehireRequest(BaseModel):
@@ -800,6 +848,41 @@ async def build_employee_asset_issuances(db: AsyncSession, org_id: UUID, employe
     return responses
 
 
+async def build_held_units(db: AsyncSession, org_id: UUID, employee_id: UUID) -> List[HeldUnitResponse]:
+    """Individually tracked units the employee currently holds (status issued), enriched in batches."""
+    units = (await db.execute(
+        select(AssetUnit).where(
+            AssetUnit.org_id == org_id, AssetUnit.holder_type == "employee", AssetUnit.holder_id == employee_id,
+            AssetUnit.status == "issued",
+        ).order_by(AssetUnit.unit_code)
+    )).scalars().all()
+    if not units:
+        return []
+    items = {i.id: i for i in (await db.execute(
+        select(InventoryItem).where(InventoryItem.org_id == org_id, InventoryItem.id.in_({u.item_id for u in units}))
+    )).scalars().all()}
+    type_ids = {i.asset_type_id for i in items.values()}
+    types = {}
+    if type_ids:
+        types = {t.id: t.type_name for t in (await db.execute(
+            select(AssetType).where(AssetType.org_id == org_id, AssetType.id.in_(type_ids)))).scalars().all()}
+    stores = {s.id: s.store_name for s in (await db.execute(
+        select(Store).where(Store.org_id == org_id, Store.id.in_({u.store_id for u in units})))).scalars().all()}
+    kit = {k.item_id: k for k in (await db.execute(
+        select(GuardKitItem).where(GuardKitItem.org_id == org_id, GuardKitItem.item_id.in_({u.item_id for u in units})))).scalars().all()}
+    out = []
+    for u in units:
+        item = items.get(u.item_id)
+        k = kit.get(u.item_id)
+        out.append(HeldUnitResponse(
+            unit_id=u.id, unit_code=u.unit_code, item_id=u.item_id, item_name=item.item_name if item else None,
+            asset_type_name=types.get(item.asset_type_id) if item else None, size=u.size, condition=u.condition,
+            issue_date=u.issue_date, store_id=u.store_id, store_name=stores.get(u.store_id),
+            is_kit_item=k is not None, is_required_kit=bool(k and k.is_required),
+        ))
+    return out
+
+
 BASIC_DETAILS_FIELDS = [
     "first_name", "last_name", "gender", "date_of_birth", "nationality",
     "nin", "phone_1", "physical_address", "hire_date", "employment_status", "job_title",
@@ -870,6 +953,10 @@ async def compute_completion(db: AsyncSession, org_id: UUID, employees: List[Emp
         )).all()
         for issued_to_id, item_id in issuance_rows:
             issued_by_employee.setdefault(issued_to_id, set()).add(item_id)
+        # Individually tracked kit items count as held when the guard holds at least one issued unit of the item.
+        # Lost and absconded units are not held (status != issued), so they never count.
+        for held_emp_id, held_items in (await held_unit_item_ids(db, org_id, employee_ids, kit_item_ids)).items():
+            issued_by_employee.setdefault(held_emp_id, set()).update(held_items)
 
     results = {}
     for employee in employees:
@@ -1115,6 +1202,22 @@ async def get_employees(
     required_kit_item_ids = [k.item_id for k in kit_items if k.is_required]
     required_items_count = len(required_kit_item_ids)
 
+    def held_units_subq(item_ids):
+        # Distinct kit items the employee holds as issued units. An item is either bulk or individual (never both),
+        # so adding this to the issuance count cannot double count.
+        return (
+            select(func.count(func.distinct(AssetUnit.item_id)))
+            .where(
+                AssetUnit.org_id == org_id,
+                AssetUnit.holder_type == "employee",
+                AssetUnit.holder_id == Employee.id,
+                AssetUnit.status == "issued",
+                AssetUnit.item_id.in_(item_ids),
+            )
+            .correlate(Employee)
+            .scalar_subquery()
+        )
+
     if kit_status and total_kit_items > 0:
         issued_kit_count_subq = (
             select(func.count(func.distinct(InventoryIssuance.item_id)))
@@ -1127,7 +1230,7 @@ async def get_employees(
             )
             .correlate(Employee)
             .scalar_subquery()
-        )
+        ) + held_units_subq(kit_item_ids)
         if kit_status == "complete":
             query = query.where(issued_kit_count_subq == total_kit_items)
         elif kit_status == "incomplete":
@@ -1144,7 +1247,7 @@ async def get_employees(
                 )
                 .correlate(Employee)
                 .scalar_subquery()
-            )
+            ) + held_units_subq(required_kit_item_ids)
             query = query.where(issued_required_count_subq < required_items_count)
 
     # Fetch every matching employee (unpaginated) — needed because completion_status/sort_by
@@ -1196,6 +1299,8 @@ async def get_employees(
         issued_by_employee: dict = {}
         for issued_to_id, item_id in issuance_rows:
             issued_by_employee.setdefault(issued_to_id, set()).add(item_id)
+        for held_emp_id, held_items in (await held_unit_item_ids(db, org_id, employee_ids, kit_item_ids)).items():
+            issued_by_employee.setdefault(held_emp_id, set()).update(held_items)
         for employee in employees:
             issued_ids = issued_by_employee.get(employee.id, set())
             issued_count = len(issued_ids)
@@ -1528,7 +1633,12 @@ async def get_employee_assets_overview(
     # quantity_outstanding is the reliable "still issued" signal — return_status is only
     # kept in sync by the bulk-return/offboard flows, not the generic /issuances return endpoint.
     active_issuances = [i for i in all_issuances if i.quantity_outstanding > 0]
-    issued_item_ids = {i.item_id for i in active_issuances}
+    role = token_data.get("role", "")
+    # site_manager has no access to individually tracked units
+    active_units = [] if role not in ISSUE_ROLES else await build_held_units(db, org_id, employee_id)
+    # A kit item counts as held when the guard has an outstanding issuance of it (bulk) or holds at least one issued
+    # unit of it (individual). Lost and absconded units are not held.
+    issued_item_ids = {i.item_id for i in active_issuances} | {u.item_id for u in active_units}
 
     kit_items = (
         await db.execute(select(GuardKitItem).where(GuardKitItem.org_id == org_id))
@@ -1537,11 +1647,7 @@ async def get_employee_assets_overview(
     kit_by_item_id = {k.item_id: k for k in kit_items}
 
     items_result = await db.execute(
-        select(InventoryItem).where(
-            InventoryItem.org_id == org_id,
-            InventoryItem.status == "active",
-            InventoryItem.tracking_mode != "individual",  # individual items are not issued by count
-        )
+        select(InventoryItem).where(InventoryItem.org_id == org_id, InventoryItem.status == "active")
     )
     items = items_result.scalars().all()
     type_ids = {i.asset_type_id for i in items}
@@ -1550,26 +1656,64 @@ async def get_employee_assets_overview(
         tr = await db.execute(select(AssetType).where(AssetType.id.in_(type_ids)))
         type_map = {t.id: t.type_name for t in tr.scalars().all()}
 
+    # Individually tracked items are picked by unit: available = units in_store (zone managers: stores in their zones).
+    individual_ids = [i.id for i in items if i.tracking_mode == TRACKING_INDIVIDUAL]
+    in_store_by_item: dict = {}
+    if individual_ids and role in ISSUE_ROLES:
+        from middleware.zone_scope import get_zone_ids_for_user
+        allowed = await get_zone_ids_for_user(UUID(token_data["sub"]), role, org_id, db)
+        unit_query = (
+            select(AssetUnit.item_id, func.count(AssetUnit.id))
+            .join(Store, Store.id == AssetUnit.store_id)
+            .where(AssetUnit.org_id == org_id, Store.org_id == org_id, AssetUnit.status == "in_store",
+                   AssetUnit.item_id.in_(individual_ids))
+        )
+        scope = store_scope_condition(org_id, allowed)
+        if scope is not None:
+            unit_query = unit_query.where(scope)
+        in_store_by_item = {i: n for i, n in (await db.execute(unit_query.group_by(AssetUnit.item_id))).all()}
+
     available_inventory = []
     for item in items:
         kit_item = kit_by_item_id.get(item.id)
+        individual = item.tracking_mode == TRACKING_INDIVIDUAL
         available_inventory.append(AvailableInventoryItemResponse(
             item_id=item.id,
             item_name=item.item_name,
             asset_type_name=type_map.get(item.asset_type_id),
-            available_count=max(0, item.current_count - item.issued_count),
+            available_count=in_store_by_item.get(item.id, 0) if individual else max(0, item.current_count - item.issued_count),
             unit_cost=item.unit_cost,
             is_kit_item=kit_item is not None,
             is_required_kit=bool(kit_item and kit_item.is_required),
             already_issued_to_employee=item.id in issued_item_ids,
+            tracking_mode=item.tracking_mode or "bulk",
+            short_code=item.short_code,
         ))
     available_inventory.sort(key=lambda i: i.item_name)
 
     return AssetsOverviewResponse(
         active_issuances=active_issuances,
         kit_summary=KitSummaryResponse(**kit_summary),
-        available_inventory=[] if token_data.get("role") == "site_manager" else available_inventory,
+        available_inventory=[] if role == "site_manager" else available_inventory,
+        active_units=active_units,
     )
+
+
+@router.get("/{employee_id}/assets/units", response_model=List[HeldUnitResponse])
+async def get_employee_held_units(
+    employee_id: UUID,
+    db: AsyncSession = Depends(get_db),
+    token_data: dict = Depends(get_token_data),
+):
+    """Individually tracked units currently issued to the employee (the Assets tab and the offboard modal)."""
+    org_id = UUID(token_data.get("org_id"))
+    require_issue_role(token_data.get("role", ""))
+    employee = (
+        await db.execute(select(Employee).where(Employee.id == employee_id, Employee.org_id == org_id))
+    ).scalar_one_or_none()
+    if not employee:
+        raise HTTPException(status_code=404, detail="Employee not found")
+    return await build_held_units(db, org_id, employee_id)
 
 
 @router.post("/{employee_id}/assets/issue", response_model=AssetIssuanceResponse, status_code=status.HTTP_201_CREATED)
@@ -1683,6 +1827,17 @@ async def bulk_return_assets(
     if not employee_result.scalar_one_or_none():
         raise HTTPException(status_code=404, detail="Employee not found")
 
+    # Individually tracked units: roles and the client-local date are checked before ANY write, so a refused request
+    # changes nothing (the count lines below are only flushed at the final commit).
+    role = token_data.get("role", "")
+    touches_units = bool(body.unit_returns or body.unit_absconded)
+    if body.unit_returns:
+        require_issue_role(role)
+    if body.unit_absconded:
+        require_abscond_role(role)
+    if touches_units and body.unit_return_date is None:
+        raise HTTPException(status_code=400, detail="unit_return_date is required when returning or absconding units")
+
     async def _get_issuance(issuance_id: UUID) -> InventoryIssuance:
         res = await db.execute(
             select(InventoryIssuance).where(
@@ -1785,8 +1940,29 @@ async def bulk_return_assets(
             created_by=user_id,
         ))
 
+    units_returned = units_absconded = 0
+    if touches_units:
+        from middleware.zone_scope import get_zone_ids_for_user
+        allowed = await get_zone_ids_for_user(user_id, role, org_id, db)
+        holder = ("employee", employee_id)
+        if body.unit_returns:
+            returned = await return_units(
+                db, org_id=org_id, actor_id=user_id, role=role, allowed_zone_ids=allowed,
+                entries=[ReturnEntry(condition=r.condition, unit_id=r.unit_id, notes=r.notes) for r in body.unit_returns],
+                return_date=body.unit_return_date, receiving_store_id=body.unit_receiving_store_id, expected_holder=holder,
+            )
+            units_returned = len(returned)
+        if body.unit_absconded:
+            marked = await abscond_units(
+                db, org_id=org_id, actor_id=user_id, role=role, abscond_date=body.unit_return_date,
+                ids=[a.unit_id for a in body.unit_absconded], notes={a.unit_id: a.notes for a in body.unit_absconded},
+                default_note="Guard absconded with asset", expected_holder=holder,
+            )
+            units_absconded = len(marked)
+
     await db.commit()
-    return {"message": "Asset return processed successfully"}
+    return {"message": "Asset return processed successfully", "units_returned": units_returned,
+            "units_absconded": units_absconded}
 
 
 @router.put("/{employee_id}", response_model=EmployeeResponse)
@@ -2784,6 +2960,27 @@ async def offboard_employee(
             detail=f"Cannot offboard employee with status '{employee.employment_status.value}'"
         )
 
+    # ── Step 0: individually tracked units — permission and date are checked before ANY write ───────────
+    # Any offboard that touches units (explicit returns/abscond, or the automatic abscond of an absconded departure)
+    # is admin/director/hr only. A refused request changes nothing.
+    role = token_data.get("role", "")
+    held_units = list((await db.execute(
+        select(AssetUnit).where(
+            AssetUnit.org_id == org_id, AssetUnit.holder_type == "employee", AssetUnit.holder_id == employee_id,
+            AssetUnit.status == "issued",
+        ).order_by(AssetUnit.id)
+    )).scalars().all())
+    auto_abscond_units = body.departure_reason == DepartureReason.ABSCONDED and bool(held_units)
+    touches_units = bool(body.unit_returns or body.unit_absconded or auto_abscond_units)
+    if touches_units:
+        require_abscond_role(role)
+    unit_date = body.unit_return_date or body.last_working_date
+    if touches_units:
+        touched_ids = {r.unit_id for r in body.unit_returns} | {a.unit_id for a in body.unit_absconded}
+        for u in held_units:
+            if auto_abscond_units or u.id in touched_ids:
+                ensure_return_date_valid(unit_date, u.issue_date, u.unit_code)
+
     # ── Step 1: fetch all outstanding issuances ─────────────────────────────
     outstanding_result = await db.execute(
         select(InventoryIssuance).where(
@@ -2894,6 +3091,30 @@ async def offboard_employee(
         if i.return_status in ("pending", "partially_returned")
     )
 
+    # ── Step 3b: individually tracked units (returns first, then absconded; same transaction) ─────────
+    units_returned = units_absconded = 0
+    if touches_units:
+        holder = ("employee", employee_id)
+        if body.unit_returns:
+            returned = await return_units(
+                db, org_id=org_id, actor_id=user_id, role=role, allowed_zone_ids=None,
+                entries=[ReturnEntry(condition=r.condition, unit_id=r.unit_id, notes=r.notes) for r in body.unit_returns],
+                return_date=unit_date, receiving_store_id=body.unit_receiving_store_id, expected_holder=holder,
+            )
+            units_returned = len(returned)
+        abscond_notes = {a.unit_id: a.notes for a in body.unit_absconded}
+        abscond_ids = {a.unit_id for a in body.unit_absconded}
+        if auto_abscond_units:
+            abscond_ids |= {u.id for u in held_units if u.status == "issued"}
+        if abscond_ids:
+            marked = await abscond_units(
+                db, org_id=org_id, actor_id=user_id, role=role, abscond_date=unit_date, ids=list(abscond_ids),
+                notes=abscond_notes, default_note="Guard absconded" if auto_abscond_units else "Guard absconded with asset",
+                expected_holder=holder,
+            )
+            units_absconded = len(marked)
+    units_outstanding = sum(1 for u in held_units if u.status == "issued")
+
     # ── Step 4: existing offboard steps ────────────────────────────────────
     if employee.current_period_id:
         period_result = await db.execute(
@@ -2951,6 +3172,9 @@ async def offboard_employee(
     employee_dict["assets_returned"] = assets_returned
     employee_dict["assets_absconded"] = assets_absconded
     employee_dict["assets_outstanding"] = assets_outstanding
+    employee_dict["units_returned"] = units_returned
+    employee_dict["units_absconded"] = units_absconded
+    employee_dict["units_outstanding"] = units_outstanding
     return employee_dict
 
 

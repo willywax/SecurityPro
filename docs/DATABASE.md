@@ -1,5 +1,5 @@
 ---
-last_updated: 2026-11-05
+last_updated: 2026-11-06
 generated_by: codebase analysis
 status: auto-generated — keep in sync when making changes
 ---
@@ -477,20 +477,20 @@ Notes: stock model — `current_count` = units owned (including those issued out
 `available = current_count − issued_count`; `total_value = unit_cost × current_count`.
 `short_code`/`tracking_mode` were added in `c9e1a3b5d7f2`. `inventory_items` is per store, so `short_code` uniqueness is a
 partial unique index (one catalog row per code); for an individual item `store_id` is only the row's original owner,
-the location of each unit is `asset_units.store_id`. **Individual items keep their count fields at 0**; store and
-inventory totals exclude units until Phase 4 (KI-49).
+the location of each unit is `asset_units.store_id`. **Individual items keep their count fields at 0**; `GET /store`
+therefore skips individual items in its count-based sums and adds their units from `asset_units` instead (Phase 3, KI-49 closed).
 
 ### asset_units
 File: `backend/models/inventory.py` (migration `c9e1a3b5d7f2`). One physical, individually tracked unit.
 Columns: base columns (`id`, `org_id`, `created_at`, `updated_at`, `created_by`); `item_id` FK→inventory_items.id (**RESTRICT**)
 indexed; `store_id` FK→stores.id (**RESTRICT**) indexed; `series_region_code: String(4) NOT NULL`; `unit_code: String NOT NULL`
 (`SHORT-REGION-0001`, 4-digit serial growing to 5 after 9999); `serial_no: Integer NOT NULL` (numeric part of the code);
-`status: String NOT NULL default 'in_store'` (in_store | issued | damaged | lost | absconded | written_off, CHECK
+`status: String NOT NULL default 'in_store'` (in_store | issued | damaged | lost | absconded | written_off; Phase 2 transitions: in_store → issued → in_store/damaged/lost/absconded, lost/absconded → in_store/damaged (recovery), in_store/damaged/lost/absconded → written_off; CHECK
 `ck_asset_units_status`); `condition: String NOT NULL default 'good'` (good | fair | poor, validated in the API);
-`holder_type: String NULL` (employee | site), `holder_id: UUID NULL` (no FK, polymorphic; always NULL in Phase 1);
+`holder_type: String NULL` (employee | site), `holder_id: UUID NULL` (no FK, polymorphic; set while `issued`, kept while `absconded`, NULL otherwise); `issue_date: Date NULL` (added in `d5b8e1f3a7c4`: the client-local issue date, kept while issued/lost/absconded, cleared when back in the store or written off);
 `size, manufacturer_serial: String NULL`; `purchase_date: Date NULL`; `unit_cost: Numeric(14,2) NULL`;
 `replaces_unit_id: UUID NULL` self-FK (**RESTRICT**); `generation: Integer NOT NULL default 1` (CHECK `>= 1`).
-Indexes/constraints: `ix_asset_units_org_id/_item_id/_store_id/_status`, `ix_asset_units_holder (holder_type, holder_id)`,
+Indexes/constraints: `ix_asset_units_org_id/_item_id/_store_id/_status`, `ix_asset_units_holder (holder_type, holder_id)`, `ix_asset_units_item_status (item_id, status)` (`d5b8e1f3a7c4`, derived counts),
 **partial unique `uq_asset_units_org_code_live (org_id, unit_code) WHERE status <> 'written_off'`** (one live unit per code),
 `uq_asset_units_org_code_generation (org_id, unit_code, generation)`, partial unique `uq_asset_units_replaces (replaces_unit_id)
 WHERE NOT NULL` (a unit is replaced only once).
@@ -507,7 +507,7 @@ Replacements do not touch the counter.
 
 ### asset_unit_events
 Columns: `id`, `org_id` (indexed), `unit_id` FK→asset_units.id (RESTRICT, indexed), `event_type: String NOT NULL`
-(registered | replacement_registered | replaced | written_off in Phase 1), `from_status, to_status: String NULL`,
+(registered | replacement_registered | replaced | issued | returned | marked_lost | absconded | recovered | written_off; no CHECK), `event_date: Date NULL`, `condition: String NULL` (exact return condition good|fair|poor|damaged|lost), `cross_region: Boolean NULL` (set on `issued`), `from_status, to_status: String NULL`,
 `holder_type, holder_id` (snapshot), `store_id` FK→stores.id (RESTRICT) NULL, `actor_id` FK→users.id (SET NULL) NULL,
 `notes: Text NULL`, `created_at` (default now()).
 Notes: append-only history (no `updated_at`).
@@ -648,11 +648,12 @@ chronological — follow `down_revision`.
 | 22 | `289a5091ff2e` | `add_employee_type` | — | Adds required guard/staff enum, guard default, index, and job-title backfill. Verified applied on 2026-11-03. |
 | 23 | `a7c1e9d3b5f2` | `add_employee_status_history` | 2026-11-03 | Creates `employee_status_history` (+3 indexes) and back-fills one "Initial record (backfill)" row per employee (idempotent). **Verified upgrade → downgrade -1 → upgrade on the Docker DB.** |
 | 24 | `b8d2f0a4c6e1` | `add_user_site_assignments` | 2026-11-03 | Adds `SITE_MANAGER` to `user_role`, `roles.role_slug`, and `user_site_assignments`. Verified upgrade → downgrade -1 → upgrade on the Docker DB. Production verified at this head on 2026-11-04. |
-| 25 | `c9e1a3b5d7f2` | `individual_asset_units` | 2026-11-05 | Individual asset tracking Phase 1 (expand-only): `regions.region_code`, `stores.region_id`, `inventory_items.short_code` + `tracking_mode` (default `bulk`), tables `asset_units`, `asset_unit_counters`, `asset_unit_events`, with the partial unique indexes and CHECKs described above. **Current head; verified upgrade → downgrade -1 → upgrade on the Docker DB. Not yet applied to Neon.** |
+| 25 | `c9e1a3b5d7f2` | `individual_asset_units` | 2026-11-05 | Individual asset tracking Phase 1 (expand-only): `regions.region_code`, `stores.region_id`, `inventory_items.short_code` + `tracking_mode` (default `bulk`), tables `asset_units`, `asset_unit_counters`, `asset_unit_events`, with the partial unique indexes and CHECKs described above. Verified upgrade → downgrade -1 → upgrade on the Docker DB. Not yet applied to Neon. |
+| 26 | `d5b8e1f3a7c4` | `asset_unit_issue_return` | 2026-11-06 | Individual asset tracking Phase 2 (expand-only, all nullable): `asset_units.issue_date`, `asset_unit_events.event_date/condition/cross_region`, index `ix_asset_units_item_status`. **Current head; verified upgrade → downgrade -1 → upgrade on the Docker DB. Not yet applied to Neon.** |
 
 Chain: `fc6820b147d4 → a1b2c3d4e5f6 → b9f3b1c2d4e5 → c1d2e3f4a5b6 → d2e3f4a5b6c7 → e4f5a6b7c8d9 →
 e3f4a5b6c7d8 → f1a2b3c4d5e6 → a2b3c4d5e6f7 → b3c4d5e6f7a8 → c4d5e6f7a8b9 → d5e6f7a8b9c0 →
-f2a3b4c5d6e7 → g3b4c5d6e7f8 → h4c5d6e7f8a9 → i5d6e7f8a9b0 → j6e7f8a9b0c1 → k7f8a9b0c1d2 → fd2e9b24cce8 → a83b2f6d901c → b94c3a7e102d → 289a5091ff2e → a7c1e9d3b5f2 → b8d2f0a4c6e1 → c9e1a3b5d7f2`.
+f2a3b4c5d6e7 → g3b4c5d6e7f8 → h4c5d6e7f8a9 → i5d6e7f8a9b0 → j6e7f8a9b0c1 → k7f8a9b0c1d2 → fd2e9b24cce8 → a83b2f6d901c → b94c3a7e102d → 289a5091ff2e → a7c1e9d3b5f2 → b8d2f0a4c6e1 → c9e1a3b5d7f2 → d5b8e1f3a7c4`.
 
 Migration-writing conventions observed in this repo:
 - Hand-written (not autogenerated) migrations with explicit revision ids.
@@ -697,3 +698,14 @@ filtered total-count query and, for scoped roles, a zone-assignment lookup.
   (the API assumes at most one central store per org; the migration does not require it).
 - Verified on the Docker DB: upgrade, `downgrade -1`, upgrade; `alembic heads` = one head; models match the migrated schema
   (compare_metadata shows no Phase 1 differences).
+
+### Individual asset tracking Phase 2 schema — migration d5b8e1f3a7c4 (2026-11-06)
+
+- Four nullable columns and one index; no data change, no constraint on existing rows, so the upgrade cannot fail on production
+  data. Rollback = the previous image on the new schema works (it ignores the new columns).
+- No new status or CHECK: `ck_asset_units_status` already allowed every status Phase 2 uses.
+- Units are **not** mirrored into `inventory_issuances`/`inventory_transactions`; the unit event log is their history. Since Phase 3 the
+  reports, the dashboard counter, the issuances summary and the store totals read `asset_units` directly (KI-52 closed). Phase 3 added no
+  migration: its queries use the existing `ix_asset_units_holder`, `ix_asset_units_status`, `ix_asset_units_item_status`, `ix_asset_units_org_id`
+  and `ix_asset_units_store_id` indexes.
+- Verified on the Docker DB: upgrade, `downgrade -1`, upgrade; `alembic heads` = one head.

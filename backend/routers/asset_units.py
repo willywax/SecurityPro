@@ -4,7 +4,7 @@
 from fastapi import APIRouter, HTTPException, Depends, Query, status
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.exc import IntegrityError
-from sqlalchemy import select, func, or_
+from sqlalchemy import and_, select, func, or_
 from pydantic import BaseModel, Field
 from typing import Optional, List
 from datetime import date, datetime
@@ -17,14 +17,21 @@ from middleware.zone_scope import get_zone_ids_for_user
 from models.auth import User
 from models.inventory import InventoryItem, Store, AssetUnit, AssetUnitEvent
 from models.zone import Region
+from models.employee import Employee
+from models.site import Site
+from utils.asset_unit_ops import (
+    ReturnEntry, abscond_units, issue_units, load_holders, load_stores, region_in_zones, return_units, zone_ids_by_region,
+)
 from utils.asset_units import (
-    MAX_REGISTER_QUANTITY, TRACKING_INDIVIDUAL, UNIT_CONDITIONS,
-    allocate_serial_block, ensure_replacement_allowed, ensure_write_off_allowed,
-    format_unit_code, normalize_code, require_read_role, require_write_role,
+    MAX_ISSUE_QUANTITY, MAX_REGISTER_QUANTITY, TRACKING_INDIVIDUAL, UNIT_CONDITIONS,
+    allocate_serial_block, clean_codes, ensure_replacement_allowed, ensure_write_off_allowed,
+    format_unit_code, normalize_code, require_abscond_role, require_issue_role, require_read_role, require_write_role,
 )
 from utils.auth import get_token_data
 
 router = APIRouter(prefix="/asset-units", tags=["Asset Units"])
+
+LABEL_LIMIT = MAX_REGISTER_QUANTITY     # one register batch always fits on a label sheet run; more is "narrow the selection"
 
 
 # ── Schemas ───────────────────────────────────────────────────────────────────
@@ -56,17 +63,74 @@ class WriteOffUnit(BaseModel):
     reason: str
 
 
+class IssueUnits(BaseModel):
+    holder_type: str                                # employee|site
+    holder_id: UUID
+    unit_codes: List[str] = Field(min_length=1, max_length=MAX_ISSUE_QUANTITY)
+    issue_date: date                                # the client's local date; never defaulted by the server
+    issue_condition: Optional[str] = None           # good|fair|poor; unchanged when omitted
+    notes: Optional[str] = None
+
+
+class ReturnUnitItem(BaseModel):
+    unit_id: Optional[UUID] = None
+    unit_code: Optional[str] = None
+    condition: str                                  # good|fair|poor|damaged|lost
+    notes: Optional[str] = None
+
+
+class ReturnUnits(BaseModel):
+    returns: List[ReturnUnitItem] = Field(min_length=1, max_length=MAX_ISSUE_QUANTITY)
+    return_date: date
+    receiving_store_id: Optional[UUID] = None       # default: the holder's region store
+
+
+class AbscondUnits(BaseModel):
+    unit_codes: List[str] = Field(min_length=1, max_length=MAX_ISSUE_QUANTITY)
+    absconded_date: date
+    notes: Optional[str] = None
+
+
+class LookupUnits(BaseModel):
+    unit_codes: List[str] = Field(min_length=1, max_length=MAX_ISSUE_QUANTITY)
+
+
+class LookupRow(BaseModel):
+    unit_code: str
+    found: bool
+    issuable: bool = False
+    unit_id: Optional[UUID] = None
+    status: Optional[str] = None
+    item_name: Optional[str] = None
+    size: Optional[str] = None
+    store_id: Optional[UUID] = None
+    store_name: Optional[str] = None
+
+
 class UnitEventOut(BaseModel):
     id: UUID
     event_type: str
+    event_date: Optional[date] = None
+    condition: Optional[str] = None
+    cross_region: Optional[bool] = None
     from_status: Optional[str] = None
     to_status: Optional[str] = None
     holder_type: Optional[str] = None
     holder_id: Optional[UUID] = None
+    holder_name: Optional[str] = None
     store_id: Optional[UUID] = None
+    store_name: Optional[str] = None
     actor_id: Optional[UUID] = None
     actor_name: Optional[str] = None
     notes: Optional[str] = None
+    created_at: datetime
+
+
+class GenerationLink(BaseModel):
+    """Another physical unit that carried the same code (a replacement chain link)."""
+    id: UUID
+    generation: int
+    status: str
     created_at: datetime
 
 
@@ -85,6 +149,8 @@ class UnitOut(BaseModel):
     condition: str
     holder_type: Optional[str] = None
     holder_id: Optional[UUID] = None
+    holder_name: Optional[str] = None
+    issue_date: Optional[date] = None
     size: Optional[str] = None
     manufacturer_serial: Optional[str] = None
     purchase_date: Optional[date] = None
@@ -93,9 +159,40 @@ class UnitOut(BaseModel):
     generation: int
     created_at: datetime
     events: List[UnitEventOut] = []
+    replaces_chain: List[GenerationLink] = []       # earlier generations of this code, oldest first (detail only)
+    replaced_by: Optional[GenerationLink] = None    # the next generation, if this unit was replaced (detail only)
+
+
+class LabelRow(BaseModel):
+    unit_id: UUID
+    unit_code: str
+    item_id: UUID
+    item_name: str
+    short_code: Optional[str] = None
+    size: Optional[str] = None
+    status: str
+    store_name: Optional[str] = None
+
+
+class LabelsResponse(BaseModel):
+    labels: List[LabelRow]
+    total: int                                      # every matching unit, even beyond the cap
+    limit: int
+    truncated: bool                                 # total > limit: the list is cut, narrow the selection
 
 
 class RegisterResult(BaseModel):
+    units: List[UnitOut]
+    codes: List[str]
+
+
+class IssueResult(BaseModel):
+    units: List[UnitOut]
+    codes: List[str]
+    cross_region_codes: List[str] = []              # issued from a store in another region than the holder's
+
+
+class UnitsResult(BaseModel):
     units: List[UnitOut]
     codes: List[str]
 
@@ -134,8 +231,18 @@ async def _build(db: AsyncSession, org_id: UUID, units: List[AssetUnit]) -> List
     stores = {s.id: s for s in (await db.execute(
         select(Store).where(Store.org_id == org_id, Store.id.in_({u.store_id for u in units}))
     )).scalars().all()}
+    emp_ids = {u.holder_id for u in units if u.holder_type == "employee" and u.holder_id}
+    site_ids = {u.holder_id for u in units if u.holder_type == "site" and u.holder_id}
+    holder_names = {}
+    if emp_ids:
+        for e in (await db.execute(select(Employee).where(Employee.org_id == org_id, Employee.id.in_(emp_ids)))).scalars().all():
+            holder_names[("employee", e.id)] = f"{e.first_name} {e.last_name}".strip()
+    if site_ids:
+        for st in (await db.execute(select(Site).where(Site.org_id == org_id, Site.id.in_(site_ids)))).scalars().all():
+            holder_names[("site", st.id)] = st.site_name
     return [
         UnitOut(
+            holder_name=holder_names.get((u.holder_type, u.holder_id)), issue_date=u.issue_date,
             id=u.id, org_id=u.org_id, item_id=u.item_id,
             item_name=items[u.item_id].item_name if u.item_id in items else None,
             short_code=items[u.item_id].short_code if u.item_id in items else None,
@@ -160,14 +267,42 @@ async def _events_for(db: AsyncSession, org_id: UUID, unit_id: UUID) -> List[Uni
     if actor_ids:
         rows = await db.execute(select(User).where(User.org_id == org_id, User.id.in_(actor_ids)))
         names = {u.id: f"{u.first_name} {u.last_name}".strip() for u in rows.scalars().all()}
+    holders = await load_holders(db, org_id, {(e.holder_type, e.holder_id) for e in events if e.holder_type and e.holder_id})
+    stores = await load_stores(db, org_id, {e.store_id for e in events if e.store_id})
     return [
         UnitEventOut(
             id=e.id, event_type=e.event_type, from_status=e.from_status, to_status=e.to_status,
             holder_type=e.holder_type, holder_id=e.holder_id, store_id=e.store_id, actor_id=e.actor_id,
+            holder_name=holders[(e.holder_type, e.holder_id)].name if (e.holder_type, e.holder_id) in holders else None,
+            store_name=stores[e.store_id].store_name if e.store_id in stores else None,
             actor_name=names.get(e.actor_id), notes=e.notes, created_at=e.created_at,
+            event_date=e.event_date, condition=e.condition, cross_region=e.cross_region,
         )
         for e in events
     ]
+
+
+async def _generation_links(db: AsyncSession, org_id: UUID, unit: AssetUnit, allowed: Optional[List[UUID]]):
+    """Other generations of the same code (a replacement reuses the exact code), limited to stores the caller may see."""
+    others = (await db.execute(
+        select(AssetUnit).where(AssetUnit.org_id == org_id, AssetUnit.unit_code == unit.unit_code, AssetUnit.id != unit.id)
+        .order_by(AssetUnit.generation)
+    )).scalars().all()
+    stores = await load_stores(db, org_id, {o.store_id for o in others})
+    zones = await zone_ids_by_region(db, org_id, [s.region_id for s in stores.values()])
+    visible = [o for o in others if region_in_zones(stores[o.store_id].region_id, zones, allowed)]
+    link = lambda o: GenerationLink(id=o.id, generation=o.generation, status=o.status, created_at=o.created_at)  # noqa: E731
+    earlier = [link(o) for o in visible if o.generation < unit.generation]
+    later = next((link(o) for o in visible if o.generation == unit.generation + 1), None)
+    return earlier, later
+
+
+async def _detail(db: AsyncSession, org_id: UUID, unit: AssetUnit, allowed: Optional[List[UUID]]) -> UnitOut:
+    """One unit with names, the full event timeline and the replacement chain."""
+    out = (await _build(db, org_id, [unit]))[0]
+    out.events = await _events_for(db, org_id, unit.id)
+    out.replaces_chain, out.replaced_by = await _generation_links(db, org_id, unit, allowed)
+    return out
 
 
 async def _active_store(db: AsyncSession, org_id: UUID, store_id: UUID) -> Store:
@@ -291,6 +426,114 @@ async def register_units(
     return RegisterResult(units=built, codes=[u.unit_code for u in units])
 
 
+# ── Issue / return / abscond (Phase 2) ────────────────────────────────────────
+
+@router.post("/issue", response_model=IssueResult, status_code=status.HTTP_201_CREATED)
+async def issue_units_endpoint(
+    data: IssueUnits,
+    db: AsyncSession = Depends(get_db),
+    token_data: dict = Depends(get_token_data),
+):
+    """Issue units by code to an employee or site, all or nothing. 409 names units that are not in store;
+    two concurrent requests for the same unit: exactly one wins (row lock). Zone managers: guards and stores in their zones."""
+    org_id = UUID(token_data["org_id"])
+    user_id = UUID(token_data["sub"])
+    role = token_data.get("role", "")
+    require_issue_role(role)
+    allowed = await get_zone_ids_for_user(user_id, role, org_id, db)
+    units, cross, _ = await issue_units(
+        db, org_id=org_id, actor_id=user_id, role=role, allowed_zone_ids=allowed, holder_type=data.holder_type,
+        holder_id=data.holder_id, codes=data.unit_codes, issue_date=data.issue_date,
+        issue_condition=data.issue_condition, notes=data.notes,
+    )
+    await db.commit()
+    for u in units:
+        await db.refresh(u)
+    return IssueResult(units=await _build(db, org_id, units), codes=[u.unit_code for u in units], cross_region_codes=cross)
+
+
+@router.post("/return", response_model=UnitsResult)
+async def return_units_endpoint(
+    data: ReturnUnits,
+    db: AsyncSession = Depends(get_db),
+    token_data: dict = Depends(get_token_data),
+):
+    """Return issued units: good|fair -> in_store, poor|damaged -> damaged, lost -> lost. Lost and absconded units can
+    also be recovered here (admin/director/hr only, event 'recovered'). All or nothing."""
+    org_id = UUID(token_data["org_id"])
+    user_id = UUID(token_data["sub"])
+    role = token_data.get("role", "")
+    require_issue_role(role)
+    allowed = await get_zone_ids_for_user(user_id, role, org_id, db)
+    units = await return_units(
+        db, org_id=org_id, actor_id=user_id, role=role, allowed_zone_ids=allowed,
+        entries=[ReturnEntry(condition=r.condition, unit_id=r.unit_id, unit_code=r.unit_code, notes=r.notes) for r in data.returns],
+        return_date=data.return_date, receiving_store_id=data.receiving_store_id,
+    )
+    await db.commit()
+    for u in units:
+        await db.refresh(u)
+    return UnitsResult(units=await _build(db, org_id, units), codes=[u.unit_code for u in units])
+
+
+@router.post("/abscond", response_model=UnitsResult)
+async def abscond_units_endpoint(
+    data: AbscondUnits,
+    db: AsyncSession = Depends(get_db),
+    token_data: dict = Depends(get_token_data),
+):
+    """Mark issued units absconded (holder kept for the record). admin/director/hr only; checked before any write."""
+    org_id = UUID(token_data["org_id"])
+    user_id = UUID(token_data["sub"])
+    role = token_data.get("role", "")
+    require_abscond_role(role)
+    codes = clean_codes(data.unit_codes)
+    units = await abscond_units(db, org_id=org_id, actor_id=user_id, role=role, abscond_date=data.absconded_date,
+                                codes=codes, default_note=data.notes)
+    await db.commit()
+    for u in units:
+        await db.refresh(u)
+    return UnitsResult(units=await _build(db, org_id, units), codes=[u.unit_code for u in units])
+
+
+@router.post("/lookup", response_model=List[LookupRow])
+async def lookup_units(
+    data: LookupUnits,
+    db: AsyncSession = Depends(get_db),
+    token_data: dict = Depends(get_token_data),
+):
+    """Preview typed/pasted/expanded codes before issuing: which exist, their status, and which can be issued.
+    Zone managers only see units stored in their zones (others look like 'not found'). Read-only, no locks."""
+    org_id = UUID(token_data["org_id"])
+    role = token_data.get("role", "")
+    require_issue_role(role)
+    allowed = await get_zone_ids_for_user(UUID(token_data["sub"]), role, org_id, db)
+    codes = clean_codes(data.unit_codes)
+    units = (await db.execute(
+        select(AssetUnit).where(AssetUnit.org_id == org_id, AssetUnit.unit_code.in_(codes), AssetUnit.status != "written_off")
+    )).scalars().all()
+    stores = await load_stores(db, org_id, {u.store_id for u in units})
+    zones = await zone_ids_by_region(db, org_id, [s.region_id for s in stores.values()])
+    item_ids = {u.item_id for u in units}
+    items = {}
+    if item_ids:
+        items = {i.id: i.item_name for i in (await db.execute(
+            select(InventoryItem).where(InventoryItem.org_id == org_id, InventoryItem.id.in_(item_ids))
+        )).scalars().all()}
+    visible = {u.unit_code: u for u in units if region_in_zones(stores[u.store_id].region_id, zones, allowed)}
+    rows = []
+    for code in codes:
+        u = visible.get(code)
+        if u is None:
+            rows.append(LookupRow(unit_code=code, found=False))
+        else:
+            rows.append(LookupRow(
+                unit_code=code, found=True, issuable=u.status == "in_store", unit_id=u.id, status=u.status,
+                item_name=items.get(u.item_id), size=u.size, store_id=u.store_id, store_name=stores[u.store_id].store_name,
+            ))
+    return rows
+
+
 # ── Summary / list ────────────────────────────────────────────────────────────
 
 @router.get("/summary", response_model=SummaryResponse)
@@ -337,6 +580,8 @@ async def list_units(
     item_id: Optional[UUID] = Query(None),
     store_id: Optional[UUID] = Query(None),
     status_filter: Optional[str] = Query(None),
+    holder_type: Optional[str] = Query(None),
+    holder_id: Optional[UUID] = Query(None),
     search: Optional[str] = Query(None),
     page: int = Query(1, ge=1),
     page_size: int = Query(50, ge=1, le=100),
@@ -361,6 +606,10 @@ async def list_units(
         query = query.where(AssetUnit.store_id == store_id)
     if status_filter:
         query = query.where(AssetUnit.status == status_filter)
+    if holder_type:
+        query = query.where(AssetUnit.holder_type == holder_type)
+    if holder_id:
+        query = query.where(AssetUnit.holder_id == holder_id)
     if search and search.strip():
         like = f"%{search.strip()}%"
         query = query.where(or_(AssetUnit.unit_code.ilike(like), AssetUnit.manufacturer_serial.ilike(like)))
@@ -376,6 +625,97 @@ async def list_units(
     )
 
 
+@router.get("/labels", response_model=LabelsResponse)
+async def label_units(
+    item_id: Optional[UUID] = Query(None),
+    store_id: Optional[UUID] = Query(None),
+    status_filter: Optional[str] = Query(None),
+    search: Optional[str] = Query(None),
+    series_region_code: Optional[str] = Query(None),
+    serial_from: Optional[int] = Query(None, ge=1),
+    serial_to: Optional[int] = Query(None, ge=1),
+    db: AsyncSession = Depends(get_db),
+    token_data: dict = Depends(get_token_data),
+):
+    """Lean rows for label printing: a filtered selection or a code range (item + series + serial_from..serial_to).
+    Written-off units are left out unless status_filter=written_off. Capped at LABEL_LIMIT rows: `truncated` tells the
+    client to warn "narrow the selection". Read-only; reprinting writes no history. Same scope as the unit list."""
+    org_id = UUID(token_data["org_id"])
+    role = token_data.get("role", "")
+    require_read_role(role)
+    allowed = await get_zone_ids_for_user(UUID(token_data["sub"]), role, org_id, db)
+    series = normalize_code(series_region_code, "Series region code")
+    if serial_from is not None and serial_to is not None and serial_from > serial_to:
+        raise HTTPException(status_code=400, detail="serial_from must not be greater than serial_to")
+
+    query = (
+        select(AssetUnit, InventoryItem.item_name, InventoryItem.short_code, Store.store_name)
+        .join(Store, and_(Store.id == AssetUnit.store_id, Store.org_id == org_id))
+        .join(InventoryItem, and_(InventoryItem.id == AssetUnit.item_id, InventoryItem.org_id == org_id))
+        .where(AssetUnit.org_id == org_id)
+    )
+    cond = store_scope_condition(org_id, allowed)
+    if cond is not None:
+        query = query.where(cond)
+    if status_filter:
+        query = query.where(AssetUnit.status == status_filter)
+    else:
+        query = query.where(AssetUnit.status != "written_off")
+    if item_id:
+        query = query.where(AssetUnit.item_id == item_id)
+    if store_id:
+        query = query.where(AssetUnit.store_id == store_id)
+    if series:
+        query = query.where(AssetUnit.series_region_code == series)
+    if serial_from is not None:
+        query = query.where(AssetUnit.serial_no >= serial_from)
+    if serial_to is not None:
+        query = query.where(AssetUnit.serial_no <= serial_to)
+    if search and search.strip():
+        like = f"%{search.strip()}%"
+        query = query.where(or_(AssetUnit.unit_code.ilike(like), AssetUnit.manufacturer_serial.ilike(like)))
+
+    total = (await db.execute(select(func.count()).select_from(query.subquery()))).scalar_one() or 0
+    rows = (await db.execute(
+        query.order_by(InventoryItem.short_code, AssetUnit.series_region_code, AssetUnit.serial_no, AssetUnit.generation)
+        .limit(LABEL_LIMIT)
+    )).all()
+    return LabelsResponse(
+        labels=[
+            LabelRow(unit_id=u.id, unit_code=u.unit_code, item_id=u.item_id, item_name=name, short_code=short,
+                     size=u.size, status=u.status, store_name=store_name)
+            for u, name, short, store_name in rows
+        ],
+        total=total, limit=LABEL_LIMIT, truncated=total > LABEL_LIMIT,
+    )
+
+
+@router.get("/by-code/{unit_code}", response_model=UnitOut)
+async def get_unit_by_code(
+    unit_code: str,
+    db: AsyncSession = Depends(get_db),
+    token_data: dict = Depends(get_token_data),
+):
+    """Search by code: the newest generation of that code the caller may see. A unit outside a zone manager's
+    zones answers 404 (like lookup), so the search box does not reveal that it exists."""
+    org_id = UUID(token_data["org_id"])
+    role = token_data.get("role", "")
+    require_read_role(role)
+    allowed = await get_zone_ids_for_user(UUID(token_data["sub"]), role, org_id, db)
+    code = unit_code.strip().upper()
+    query = (
+        select(AssetUnit).join(Store, and_(Store.id == AssetUnit.store_id, Store.org_id == org_id))
+        .where(AssetUnit.org_id == org_id, AssetUnit.unit_code == code)
+    )
+    cond = store_scope_condition(org_id, allowed)
+    if cond is not None:
+        query = query.where(cond)
+    unit = (await db.execute(query.order_by(AssetUnit.generation.desc()).limit(1))).scalar_one_or_none()
+    if not unit:
+        raise HTTPException(status_code=404, detail="No asset unit with that code")
+    return await _detail(db, org_id, unit, allowed)
+
+
 @router.get("/{unit_id}", response_model=UnitOut)
 async def get_unit(
     unit_id: UUID,
@@ -386,9 +726,8 @@ async def get_unit(
     role = token_data.get("role", "")
     require_read_role(role)
     unit = await _unit_in_scope(db, org_id, UUID(token_data["sub"]), role, unit_id)
-    out = (await _build(db, org_id, [unit]))[0]
-    out.events = await _events_for(db, org_id, unit.id)
-    return out
+    allowed = await get_zone_ids_for_user(UUID(token_data["sub"]), role, org_id, db)
+    return await _detail(db, org_id, unit, allowed)
 
 
 # ── Replace / write-off ───────────────────────────────────────────────────────
@@ -439,9 +778,7 @@ async def replace_unit(
         await db.rollback()
         raise HTTPException(status_code=409, detail="This unit has already been replaced")
     await db.refresh(new)
-    out = (await _build(db, org_id, [new]))[0]
-    out.events = await _events_for(db, org_id, new.id)
-    return out
+    return await _detail(db, org_id, new, None)      # write roles have full access
 
 
 @router.post("/{unit_id}/write-off", response_model=UnitOut)
@@ -451,7 +788,8 @@ async def write_off_unit(
     db: AsyncSession = Depends(get_db),
     token_data: dict = Depends(get_token_data),
 ):
-    """Write off one unit (in_store or damaged only). Does not touch the count fields."""
+    """Write off one unit (in_store, damaged, lost or absconded; an issued unit must be returned first).
+    Clears the holder (the event keeps the snapshot). Does not touch the count fields."""
     org_id = UUID(token_data["org_id"])
     user_id = UUID(token_data["sub"])
     role = token_data.get("role", "")
@@ -461,12 +799,11 @@ async def write_off_unit(
     reason = ensure_write_off_allowed(unit.status, data.reason)
 
     previous = unit.status
+    db.add(_event(org_id, unit, "written_off", previous, "written_off", user_id, reason))   # holder snapshot before clearing
     unit.status = "written_off"
     unit.holder_type = None
     unit.holder_id = None
-    db.add(_event(org_id, unit, "written_off", previous, "written_off", user_id, reason))
+    unit.issue_date = None
     await db.commit()
     await db.refresh(unit)
-    out = (await _build(db, org_id, [unit]))[0]
-    out.events = await _events_for(db, org_id, unit.id)
-    return out
+    return await _detail(db, org_id, unit, None)     # write roles have full access

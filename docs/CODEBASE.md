@@ -1,5 +1,5 @@
 ---
-last_updated: 2026-11-05
+last_updated: 2026-11-06
 generated_by: codebase analysis
 status: auto-generated — keep in sync when making changes
 ---
@@ -87,7 +87,7 @@ migrated to PostgreSQL + SQLAlchemy async. Remnants of the Mongo era still exist
  ┌────────────────────────────┐          ┌────────────────────────────────────┐
  │ PostgreSQL (Neon)          │          │ GCS bucket (GCS_BUCKET_NAME)       │
  │ 39 tables, Alembic head    │          │  employees/photos/<emp_id>/<uuid>  │
- │ head c9e1a3b5d7f2          │          │  employees/documents/<emp_id>/...  │
+ │ head d5b8e1f3a7c4          │          │  employees/documents/<emp_id>/...  │
  └────────────────────────────┘          │ Signed URLs (60 min) or CDN URL    │
                                          └────────────────────────────────────┘
 ```
@@ -249,14 +249,17 @@ Runtime: `python:3.11-slim` (backend Dockerfile).
 Node runtime for builds: `node:18-slim`; production static server: `nginx:alpine` with SPA fallback
 (`try_files $uri /index.html`) and gzip.
 
-Scripts: `npm run dev` (vite), `npm run build`, `npm run preview`. There is no test runner and no lint
-script for the frontend.
+Scripts: `npm run dev` (vite), `npm run build`, `npm run preview`. There is no lint script or browser test runner. Focused Node checks:
+`node --test src/utils/response.test.mjs src/utils/labelPrinting.test.mjs`. Labels render plain text for manual unit-code entry, with no label-generation dependency.
 
 ## Site manager extension (2026-11-03)
-`middleware/site_scope.py` mirrors the zone-scope helper; `middleware/permissions.py` adds an API dependency specifically for site-manager authorization, leaving existing role checks in place. Site-assignment routes are in `routers/users.py`; events use `models/event.py` and `routers/events.py`. The roles table now stores a seeded system site-manager policy; existing roles still use inline checks. Migration head: `c9e1a3b5d7f2`.
+`middleware/site_scope.py` mirrors the zone-scope helper; `middleware/permissions.py` adds an API dependency specifically for site-manager authorization, leaving existing role checks in place. Site-assignment routes are in `routers/users.py`; events use `models/event.py` and `routers/events.py`. The roles table now stores a seeded system site-manager policy; existing roles still use inline checks. Migration head: `d5b8e1f3a7c4`.
 
 Individual asset tracking (Phase 1): `routers/stores.py` (`/stores`), `routers/asset_units.py` (`/asset-units`), `utils/asset_units.py`
 (code format, role sets, 409 guards, atomic serial allocation), `middleware/store_scope.py` (zone scope through `stores.region_id`), models
 `AssetUnit`/`AssetUnitCounter`/`AssetUnitEvent` in `models/inventory.py`. Tests: `tests/test_asset_unit_rules.py` (offline),
 `tests/test_asset_units_db.py` (Docker DB).
+Phase 3 (read-only reporting): `utils/asset_unit_reports.py` (reconciliation unit sections, issued-unit totals, CSV rows; pure helpers are
+offline-testable), used by `routers/reports.py`, `issuances.py`, `dashboard.py`, `store.py`. Tests: `tests/test_asset_unit_reports.py`
+(offline), `tests/test_asset_unit_reports_db.py` (Docker DB), `tests/test_employee_asset_report.py` (endpoint against SQLite stubs).
 

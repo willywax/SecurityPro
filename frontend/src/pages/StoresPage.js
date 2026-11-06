@@ -38,9 +38,7 @@ const StoresPage = () => {
   const saveMutation = useMutation({
     mutationFn: (payload) => (editing === 'new' ? storesService.create(payload) : storesService.update(editing.id, payload)),
     onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ['stores'] });
-      queryClient.invalidateQueries({ queryKey: ['store'] });
-      queryClient.invalidateQueries({ queryKey: ['asset-units'] });
+      ['asset-units', 'issuances', 'dashboard', 'store', 'stores'].forEach(key => queryClient.invalidateQueries({ queryKey: [key] }));
       toast.success(editing === 'new' ? 'Store created' : 'Store updated');
       setEditing(null);
     },
@@ -174,6 +172,7 @@ const StoresPage = () => {
         </Card>
       )}
 
+      <p className="text-sm text-slate-500">Owned units and value cover in store, issued and damaged. Lost and absconded are separate, excluded from owned totals. Registered includes every status, including written off. These figures cover individually tracked units.</p>
       {stores.length === 0 ? (
         <Card><CardContent className="py-12 text-center">
           <Store className="w-10 h-10 text-slate-300 mx-auto mb-3" />
@@ -188,7 +187,12 @@ const StoresPage = () => {
                 <TableHead>Region</TableHead>
                 <TableHead>Location</TableHead>
                 <TableHead>Phone</TableHead>
-                <TableHead className="text-right">Tracked units</TableHead>
+                <TableHead className="text-right">Registered (all statuses)</TableHead>
+                <TableHead className="text-right">Owned units</TableHead>
+                <TableHead className="text-right">Issued units</TableHead>
+                <TableHead className="text-right">Lost units</TableHead>
+                <TableHead className="text-right">Absconded units</TableHead>
+                <TableHead className="text-right">Owned value (TZS)</TableHead>
                 <TableHead>Status</TableHead>
                 {canWrite && <TableHead />}
               </TableRow>
@@ -205,6 +209,7 @@ const StoresPage = () => {
                   <TableCell className="text-slate-600">{s.location || '—'}</TableCell>
                   <TableCell className="text-slate-600">{s.phone || '—'}</TableCell>
                   <TableCell className="text-right">{s.unit_count}</TableCell>
+                  {[s.owned_unit_count, s.issued_unit_count, s.lost_unit_count, s.absconded_unit_count, s.unit_value].map((value, index) => <TableCell key={index} className="text-right">{Number(value ?? 0).toLocaleString()}</TableCell>)}
                   <TableCell>
                     <Badge className={s.status === 'active' ? 'bg-emerald-100 text-emerald-700' : 'bg-slate-100 text-slate-600'}>{s.status}</Badge>
                   </TableCell>

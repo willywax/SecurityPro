@@ -103,15 +103,23 @@ def test_replacement_refused_when_superseded(latest, replaced):
 
 # ── write-off rule ────────────────────────────────────────────────────────────
 
-@pytest.mark.parametrize("status", ["in_store", "damaged"])
-def test_write_off_allowed_from_in_store_and_damaged(status):
+# Phase 2 deliberately widens the Phase 1 rule (which refused lost and absconded units): a lost or absconded
+# unit can be written off once it is accepted as gone. An issued unit still cannot.
+@pytest.mark.parametrize("status", ["in_store", "damaged", "lost", "absconded"])
+def test_write_off_allowed_from_in_store_damaged_lost_and_absconded(status):
     assert ensure_write_off_allowed(status, "  Broken beyond repair  ") == "Broken beyond repair"
 
 
-@pytest.mark.parametrize("status", ["issued", "lost", "absconded", "written_off"])
-def test_write_off_refused_from_other_statuses_with_409(status):
+def test_write_off_refused_from_issued_with_return_first_message():
     with pytest.raises(HTTPException) as exc:
-        ensure_write_off_allowed(status, "A perfectly good reason")
+        ensure_write_off_allowed("issued", "A perfectly good reason")
+    assert _status(exc) == 409
+    assert "returned" in exc.value.detail
+
+
+def test_write_off_refused_when_already_written_off():
+    with pytest.raises(HTTPException) as exc:
+        ensure_write_off_allowed("written_off", "A perfectly good reason")
     assert _status(exc) == 409
 
 

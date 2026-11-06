@@ -15,6 +15,11 @@ import { Badge } from '../components/ui/badge';
 import { Progress } from '../components/ui/progress';
 import { EmptyState } from '../components/ui/empty-state';
 import { LoadingButton } from '@/components/common/LoadingButton';
+import UnitHandlingList, { buildUnitPayload, unitProblem } from '@/components/employees/UnitHandlingList';
+import HeldUnitsTable from '@/components/employees/HeldUnitsTable';
+import IssueUnitsPanel from '@/components/employees/IssueUnitsPanel';
+import { localDate } from '@/utils/localDate';
+import { UNIT_ISSUE_ROLES, UNIT_ABSCOND_ROLES } from '@/constants/userRoles';
 import { AlertTriangle, ArrowLeft, ArrowRightLeft, Camera, CheckCircle, CreditCard, Download, Eye, File, FileText, Heart, Loader2, MapPin, Package, Printer, Plus, Save, Search, ShieldCheck, Trash2, Upload, User, Users, X, XCircle } from 'lucide-react';
 import { toast } from 'sonner';
 import employeeService from '@/services/employeeService';
@@ -162,6 +167,13 @@ const EmployeeDetail = () => {
   const [showReturnModal, setShowReturnModal] = useState(false);
   // keyed by issuance_id: { action: 'skip'|'returning'|'absconded', qty: string, condition: 'good', notes: '' }
   const [returnState, setReturnState] = useState({});
+  // individually tracked units (keyed by unit_id): { action: 'skip'|'returning'|'absconded', condition, notes }
+  const [unitState, setUnitState] = useState({});
+  const [unitDate, setUnitDate] = useState(localDate());
+  const [unitStoreId, setUnitStoreId] = useState('');
+  const [offboardUnitState, setOffboardUnitState] = useState({});
+  const [offboardUnitDate, setOffboardUnitDate] = useState(localDate());
+  const [offboardUnitStore, setOffboardUnitStore] = useState('');
   const [issueForm, setIssueForm] = useState({ item_id: '', quantity: '1', issue_condition: 'good', issue_date: new Date().toISOString().split('T')[0], expected_return_date: '', notes: '' });
   const [issueErrors, setIssueErrors] = useState({});
   const [issueSearch, setIssueSearch] = useState('');
@@ -189,6 +201,10 @@ const EmployeeDetail = () => {
   const issuedAssetsQuery = useQuery({ queryKey: ['employee', id, 'issued-assets'], queryFn: () => employeeService.getIssuedAssets(id), enabled: !!id });
   const assetsQuery = useQuery({ queryKey: ['employee', id, 'assets'], queryFn: () => employeeService.getAssets(id), enabled: !!id });
   const assetsOverviewQuery = useQuery({ queryKey: ['employee', id, 'assets-overview'], queryFn: () => employeeService.getAssetsOverview(id), enabled: !!id });
+  // Individually tracked units this guard holds (status issued). The backend is the authority on roles; this only hides controls.
+  const heldUnits = assetsOverviewQuery.data?.active_units || [];
+  const canIssueUnits = UNIT_ISSUE_ROLES.has(authUser?.role);
+  const canAbscondUnits = UNIT_ABSCOND_ROLES.has(authUser?.role);
   const contractsQuery = useQuery({ queryKey: ['employee', id, 'contracts'], queryFn: () => employeeService.getContracts(id), enabled: !!id });
   const historyQuery = useQuery({ queryKey: ['employee', id, 'employment-history'], queryFn: () => employeeService.getEmploymentHistory(id), enabled: !!id });
   const documentsQuery = useQuery({
@@ -286,12 +302,17 @@ const EmployeeDetail = () => {
       queryClient.setQueryData(['employee', id], data.employee);
       queryClient.invalidateQueries({ queryKey: ['employee', id, 'employment-periods'] });
       queryClient.invalidateQueries({ queryKey: ['employee', id, 'assets'] });
+      queryClient.invalidateQueries({ queryKey: ['employee', id, 'assets-overview'] });
       queryClient.invalidateQueries({ queryKey: ['inventory'] });
+      ['asset-units', 'issuances', 'dashboard', 'store', 'stores'].forEach(key => queryClient.invalidateQueries({ queryKey: [key] }));
+      queryClient.invalidateQueries({ queryKey: ['asset-unit'] });
       refresh();
       setShowOffboardModal(false);
       setOffboardStep(1);
       setOffboardForm({ departure_reason: '', last_working_date: '', departure_notes: '', end_active_contract: true });
       setOffboardAssetState({});
+      setOffboardUnitState({});
+      setOffboardUnitStore('');
       toast.success('Employee offboarded');
     },
     onError: (error) => toast.error(formatApiError(error, 'Failed to offboard employee')),
@@ -317,9 +338,13 @@ const EmployeeDetail = () => {
       queryClient.invalidateQueries({ queryKey: ['employee', id, 'assets-overview'] });
       queryClient.invalidateQueries({ queryKey: ['employee', id, 'issued-assets'] });
       queryClient.invalidateQueries({ queryKey: ['inventory'] });
+      ['asset-units', 'issuances', 'dashboard', 'store', 'stores'].forEach(key => queryClient.invalidateQueries({ queryKey: [key] }));
       queryClient.invalidateQueries({ queryKey: ['employees'] });
+      queryClient.invalidateQueries({ queryKey: ['asset-unit'] });
       setShowReturnModal(false);
       setReturnState({});
+      setUnitState({});
+      setUnitStoreId('');
       toast.success('Asset return processed');
     },
     onError: (error) => toast.error(formatApiError(error, 'Failed to process return')),
@@ -332,6 +357,7 @@ const EmployeeDetail = () => {
       queryClient.invalidateQueries({ queryKey: ['employee', id, 'assets-overview'] });
       queryClient.invalidateQueries({ queryKey: ['employee', id, 'issued-assets'] });
       queryClient.invalidateQueries({ queryKey: ['inventory'] });
+      ['asset-units', 'issuances', 'dashboard', 'store', 'stores'].forEach(key => queryClient.invalidateQueries({ queryKey: [key] }));
       queryClient.invalidateQueries({ queryKey: ['employees'] });
       setIssueForm({ item_id: '', quantity: '1', issue_condition: 'good', issue_date: new Date().toISOString().split('T')[0], expected_return_date: '', notes: '' });
       setIssueErrors({});
@@ -1213,6 +1239,14 @@ const EmployeeDetail = () => {
 
             const openReturnModalFor = (issuanceId, outstandingQty) => {
               setReturnState({ [issuanceId]: { action: 'returning', qty: String(outstandingQty), condition: 'good', notes: '' } });
+              setUnitState({});
+              setUnitDate(localDate());
+              setShowReturnModal(true);
+            };
+            const openReturnModalForUnit = (unitId) => {
+              setReturnState({});
+              setUnitState({ [unitId]: { action: 'returning', condition: 'good', notes: '' } });
+              setUnitDate(localDate());
               setShowReturnModal(true);
             };
 
@@ -1334,7 +1368,7 @@ const EmployeeDetail = () => {
                     ) : assetsOverviewQuery.isError ? (
                       <Card><CardContent className="py-12 text-center text-red-600">{formatApiError(assetsOverviewQuery.error, 'Failed to load assets')}</CardContent></Card>
                     ) : !activeIssuances.length ? (
-                      <EmptyState text="No inventory assets are currently issued to this employee." />
+                      heldUnits.length ? null : <EmptyState text="No inventory assets are currently issued to this employee." />
                     ) : (
                       <div className="overflow-x-auto rounded-lg border border-slate-200">
                         <table className="w-full text-sm">
@@ -1384,6 +1418,9 @@ const EmployeeDetail = () => {
                       </div>
                     )}
                   </div>
+
+                  {/* Individually tracked units (issued by unit code) */}
+                  <HeldUnitsTable units={heldUnits} canReturn={canIssueUnits} onReturn={openReturnModalForUnit} />
                 </div>
 
 <PermissionGate module="assets" action="create">                {/* RIGHT COLUMN */}
@@ -1435,7 +1472,7 @@ const EmployeeDetail = () => {
                               <div className="min-w-0">
                                 <p className="text-sm font-medium text-slate-900 truncate">{i.item_name}</p>
                                 <p className="text-xs text-slate-500 truncate">
-                                  {i.asset_type_name} · {outOfStock ? 'Out of stock' : `Available: ${i.available_count}`}
+                                  {i.asset_type_name} · {outOfStock ? 'Out of stock' : i.tracking_mode === 'individual' ? `${i.available_count} unit${i.available_count === 1 ? '' : 's'} in store · by unit code` : `Available: ${i.available_count}`}
                                 </p>
                               </div>
                               <div className="flex items-center gap-1 shrink-0">
@@ -1450,6 +1487,10 @@ const EmployeeDetail = () => {
                     </div>
                     {issueErrors.item_id && <p className="text-xs text-red-600">{issueErrors.item_id}</p>}
 
+                    {selectedInventoryItem?.tracking_mode === 'individual' ? (
+                      <IssueUnitsPanel key={selectedInventoryItem.item_id} employee={employee} item={selectedInventoryItem} />
+                    ) : (
+                      <>
                     <div className="grid grid-cols-2 gap-3">
                       <div>
                         <label className="text-sm font-medium text-slate-700 block mb-1">Quantity *</label>
@@ -1499,6 +1540,8 @@ const EmployeeDetail = () => {
                     >
                       Issue to {employee?.first_name}
                     </LoadingButton>
+                      </>
+                    )}
                   </CardContent>
                 </Card></PermissionGate>
               </div>
@@ -1757,13 +1800,18 @@ const EmployeeDetail = () => {
           setOffboardStep(1);
           setOffboardForm({ departure_reason: '', last_working_date: '', departure_notes: '', end_active_contract: true });
           setOffboardAssetState({});
+          setOffboardUnitState({});
+          setOffboardUnitStore('');
         };
         const outstandingAssets = (assetsQuery.data || []).filter(
           a => a.quantity_outstanding > 0 && a.return_status !== 'absconded'
         );
         const isAbscondedDeparture = offboardForm.departure_reason === 'absconded';
         // Skip asset step when absconded (backend auto-handles) or no outstanding assets
-        const showAssetStep = outstandingAssets.length > 0 && !isAbscondedDeparture;
+        // Held units (individually tracked) take part in the asset step too; an absconded departure marks them all absconded.
+        const showAssetStep = (outstandingAssets.length > 0 || heldUnits.length > 0) && !isAbscondedDeparture;
+        const unitReturning = heldUnits.filter(u => offboardUnitState[u.unit_id]?.action === 'returning').length;
+        const unitAbsconding = heldUnits.filter(u => offboardUnitState[u.unit_id]?.action === 'absconded').length;
         const steps = showAssetStep ? [1, 2, 3] : [1, 3];
 
         const handleStep1Next = () => {
@@ -1775,6 +1823,12 @@ const EmployeeDetail = () => {
             init[a.issuance_id] = { action: 'skip', qty: String(a.quantity_outstanding), condition: 'good', notes: '' };
           });
           setOffboardAssetState(init);
+          setOffboardUnitState({});
+          setOffboardUnitDate(offboardForm.last_working_date > localDate() ? localDate() : offboardForm.last_working_date);
+          if (isAbscondedDeparture && heldUnits.length > 0 && !canAbscondUnits) {
+            toast.error('Only admin, director or HR can offboard a guard who holds individually tracked units as absconded');
+            return;
+          }
           setOffboardStep(showAssetStep ? 2 : 3);
         };
 
@@ -1784,6 +1838,8 @@ const EmployeeDetail = () => {
                  !offboardAssetState[a.issuance_id]?.notes?.trim()
           );
           if (bad) { toast.error('Notes are required for absconded items'); return; }
+          const unitIssue = unitProblem(heldUnits, offboardUnitState, offboardUnitDate);
+          if (unitIssue) { toast.error(unitIssue); return; }
           setOffboardStep(3);
         };
 
@@ -1807,7 +1863,8 @@ const EmployeeDetail = () => {
                   notes: offboardAssetState[a.issuance_id]?.notes || null,
                 }))
             : [];
-          offboardMutation.mutate({ ...offboardForm, asset_returns, asset_absconded });
+          const unitPayload = showAssetStep && canAbscondUnits ? buildUnitPayload(heldUnits, offboardUnitState, offboardUnitDate, offboardUnitStore) : {};
+          offboardMutation.mutate({ ...offboardForm, asset_returns, asset_absconded, ...unitPayload });
         };
 
         // Step 3 summary helpers
@@ -1867,6 +1924,14 @@ const EmployeeDetail = () => {
                       </div>
                     )}
 
+                    {isAbscondedDeparture && heldUnits.length > 0 && (
+                      <div className="flex items-start gap-2 p-3 bg-red-50 border border-red-200 rounded-lg text-sm text-red-700">
+                        <AlertTriangle className="w-4 h-4 mt-0.5 shrink-0" />
+                        {heldUnits.length} individually tracked unit{heldUnits.length !== 1 ? 's' : ''} will be marked absconded. {employee.first_name} stays on record as the holder until the unit is recovered or written off.
+                        {!canAbscondUnits && ' Only admin, director or HR can do this.'}
+                      </div>
+                    )}
+
                     <div className="space-y-1">
                       <Label>Last Working Date *</Label>
                       <Input type="date" value={offboardForm.last_working_date} onChange={e => setOffboardForm(f => ({ ...f, last_working_date: e.target.value }))} />
@@ -1891,7 +1956,9 @@ const EmployeeDetail = () => {
                 {/* ── STEP 2: Asset Handling ── */}
                 {offboardStep === 2 && (
                   <>
-                    <p className="text-sm text-slate-600">{outstandingAssets.length} outstanding asset{outstandingAssets.length !== 1 ? 's' : ''} — choose how to handle each:</p>
+                    {outstandingAssets.length > 0 && (
+                      <p className="text-sm text-slate-600">{outstandingAssets.length} outstanding asset{outstandingAssets.length !== 1 ? 's' : ''} — choose how to handle each:</p>
+                    )}
                     {outstandingAssets.map(a => {
                       const st = offboardAssetState[a.issuance_id] || { action: 'skip', qty: String(a.quantity_outstanding), condition: 'good', notes: '' };
                       const upd = patch => setOffboardAssetState(prev => ({ ...prev, [a.issuance_id]: { ...st, ...patch } }));
@@ -1937,6 +2004,23 @@ const EmployeeDetail = () => {
                         </div>
                       );
                     })}
+                    {canAbscondUnits ? (
+                      <UnitHandlingList
+                        units={heldUnits}
+                        state={offboardUnitState}
+                        setState={setOffboardUnitState}
+                        canAbscond={canAbscondUnits}
+                        employeeRegionId={employee?.region_id}
+                        date={offboardUnitDate}
+                        setDate={setOffboardUnitDate}
+                        storeId={offboardUnitStore}
+                        setStoreId={setOffboardUnitStore}
+                      />
+                    ) : heldUnits.length > 0 && (
+                      <div className="p-3 bg-amber-50 border border-amber-200 rounded-lg text-xs text-amber-800">
+                        {heldUnits.length} individually tracked unit{heldUnits.length !== 1 ? 's' : ''} ({heldUnits.map(u => u.unit_code).join(', ')}) will stay with this guard. Return them from the Assets tab first, or ask admin, director or HR to offboard.
+                      </div>
+                    )}
                     <div className="flex gap-2 pt-2">
                       <PermissionGate module="hr" action="edit"><Button className="bg-red-600 hover:bg-red-700 text-white" onClick={handleStep2Next}>Next →</Button></PermissionGate>
                       <PermissionGate module="hr" action="edit"><Button variant="outline" onClick={() => setOffboardStep(1)}>← Back</Button></PermissionGate>
@@ -1999,6 +2083,24 @@ const EmployeeDetail = () => {
                                     <AlertTriangle className="w-4 h-4 shrink-0" />
                                     Assets outstanding: {notYetItems.length} (not yet returned)
                                   </div>
+                                )}
+                              </>
+                            )}
+                          </div>
+                        )}
+                        {heldUnits.length > 0 && (
+                          <div className="border-t border-slate-200 pt-2 space-y-1.5">
+                            {isAbscondedDeparture ? (
+                              <div className="flex items-center gap-2 text-red-700">
+                                <AlertTriangle className="w-4 h-4 shrink-0" />
+                                Units absconded: {heldUnits.length}
+                              </div>
+                            ) : (
+                              <>
+                                {unitReturning > 0 && <div className="flex items-center gap-2 text-emerald-700"><CheckCircle className="w-4 h-4 shrink-0" />Units returning: {unitReturning}</div>}
+                                {unitAbsconding > 0 && <div className="flex items-center gap-2 text-red-700"><AlertTriangle className="w-4 h-4 shrink-0" />Units absconded: {unitAbsconding}</div>}
+                                {heldUnits.length - unitReturning - unitAbsconding > 0 && (
+                                  <div className="flex items-center gap-2 text-amber-700"><AlertTriangle className="w-4 h-4 shrink-0" />Units outstanding: {heldUnits.length - unitReturning - unitAbsconding} (not yet returned)</div>
                                 )}
                               </>
                             )}
@@ -2115,6 +2217,9 @@ const EmployeeDetail = () => {
         const returning = assets.filter(a => returnState[a.issuance_id]?.action === 'returning');
         const absconding = assets.filter(a => returnState[a.issuance_id]?.action === 'absconded');
         const outstanding = assets.filter(a => !returnState[a.issuance_id] || returnState[a.issuance_id].action === 'skip');
+        const unitReturning = heldUnits.filter(u => unitState[u.unit_id]?.action === 'returning').length;
+        const unitAbsconding = heldUnits.filter(u => unitState[u.unit_id]?.action === 'absconded').length;
+        const unitOutstanding = heldUnits.length - unitReturning - unitAbsconding;
         const abscondedValue = absconding.reduce((s, a) => {
           const qty = parseInt(a.quantity_outstanding, 10) || 0;
           return s + qty * (a.unit_cost || 0);
@@ -2132,16 +2237,19 @@ const EmployeeDetail = () => {
             quantity_absconded: a.quantity_outstanding,
             notes: returnState[a.issuance_id]?.notes || null,
           }));
-          if (!returns.length && !absconded.length) {
+          const unitPayload = buildUnitPayload(heldUnits, unitState, unitDate, unitStoreId);
+          if (!returns.length && !absconded.length && !unitPayload.unit_returns) {
             toast.error('Select at least one item to return or mark absconded');
             return;
           }
+          const unitIssue = unitProblem(heldUnits, unitState, unitDate);
+          if (unitIssue) { toast.error(unitIssue); return; }
           const missingNotes = absconding.find(a => !returnState[a.issuance_id]?.notes?.trim());
           if (missingNotes) {
             toast.error('Notes are required for absconded items');
             return;
           }
-          bulkReturnMutation.mutate({ returns, absconded });
+          bulkReturnMutation.mutate({ returns, absconded, ...unitPayload });
         };
 
         return (
@@ -2149,7 +2257,7 @@ const EmployeeDetail = () => {
             <div className="bg-white rounded-xl shadow-xl w-full max-w-2xl max-h-[90vh] flex flex-col">
               <div className="flex items-center justify-between px-6 py-4 border-b">
                 <h3 className="font-semibold text-slate-900 text-lg">Return Assets</h3>
-                <button onClick={() => { setShowReturnModal(false); setReturnState({}); }}><X className="w-5 h-5 text-slate-400 hover:text-slate-700" /></button>
+                <button onClick={() => { setShowReturnModal(false); setReturnState({}); setUnitState({}); setUnitStoreId(''); }}><X className="w-5 h-5 text-slate-400 hover:text-slate-700" /></button>
               </div>
 
               <div className="flex-1 overflow-y-auto p-6 space-y-4">
@@ -2222,14 +2330,25 @@ const EmployeeDetail = () => {
                     </div>
                   );
                 })}
+                <UnitHandlingList
+                  units={heldUnits}
+                  state={unitState}
+                  setState={setUnitState}
+                  canAbscond={canAbscondUnits}
+                  employeeRegionId={employee?.region_id}
+                  date={unitDate}
+                  setDate={setUnitDate}
+                  storeId={unitStoreId}
+                  setStoreId={setUnitStoreId}
+                />
               </div>
 
               {/* Summary footer */}
               <div className="border-t px-6 py-4 space-y-3">
                 <div className="flex items-center gap-6 text-sm text-slate-600">
-                  <span className="flex items-center gap-1.5"><span className="w-2 h-2 rounded-full bg-emerald-500 inline-block" />Returning: <strong>{returning.length}</strong></span>
-                  <span className="flex items-center gap-1.5"><span className="w-2 h-2 rounded-full bg-red-500 inline-block" />Absconded: <strong>{absconding.length}</strong>{abscondedValue > 0 && <span className="text-red-600 ml-1">({formatTZS(abscondedValue)})</span>}</span>
-                  <span className="flex items-center gap-1.5"><span className="w-2 h-2 rounded-full bg-slate-300 inline-block" />Outstanding: <strong>{outstanding.length}</strong></span>
+                  <span className="flex items-center gap-1.5"><span className="w-2 h-2 rounded-full bg-emerald-500 inline-block" />Returning: <strong>{returning.length + unitReturning}</strong></span>
+                  <span className="flex items-center gap-1.5"><span className="w-2 h-2 rounded-full bg-red-500 inline-block" />Absconded: <strong>{absconding.length + unitAbsconding}</strong>{abscondedValue > 0 && <span className="text-red-600 ml-1">({formatTZS(abscondedValue)})</span>}</span>
+                  <span className="flex items-center gap-1.5"><span className="w-2 h-2 rounded-full bg-slate-300 inline-block" />Outstanding: <strong>{outstanding.length + unitOutstanding}</strong></span>
                 </div>
                 <div className="flex gap-2">
                   <PermissionGate module="hr" action="edit"><Button
@@ -2240,7 +2359,7 @@ const EmployeeDetail = () => {
                     {bulkReturnMutation.isPending ? <Loader2 className="w-4 h-4 animate-spin mr-2" /> : <ArrowRightLeft className="w-4 h-4 mr-2" />}
                     Confirm Return
                   </Button></PermissionGate>
-                  <PermissionGate module="hr" action="edit"><Button variant="outline" onClick={() => { setShowReturnModal(false); setReturnState({}); }}>Cancel</Button></PermissionGate>
+                  <PermissionGate module="hr" action="edit"><Button variant="outline" onClick={() => { setShowReturnModal(false); setReturnState({}); setUnitState({}); setUnitStoreId(''); }}>Cancel</Button></PermissionGate>
                 </div>
               </div>
             </div>

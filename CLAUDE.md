@@ -21,14 +21,15 @@ docker compose -f docker-compose.test.yml up -d --wait     # test DB on :5433 (t
 export DATABASE_URL="postgresql+asyncpg://test:test@localhost:5433/securitypro_test"   # every shell, always
 cd backend
 venv/Scripts/alembic.exe upgrade head                      # full chain builds from scratch on the test DB
-venv/Scripts/alembic.exe heads                             # must print exactly one head (currently c9e1a3b5d7f2)
-venv/Scripts/python.exe -m pytest tests/test_daily_logs_two_shift.py tests/test_daily_logs_list.py tests/test_issuance_filters.py tests/test_employee_status_history.py tests/test_site_manager_scope.py tests/test_asset_unit_rules.py tests/test_asset_units_db.py -q
+venv/Scripts/alembic.exe heads                             # must print exactly one head (currently d5b8e1f3a7c4)
+venv/Scripts/python.exe -m pytest tests/test_daily_logs_two_shift.py tests/test_daily_logs_list.py tests/test_issuance_filters.py tests/test_employee_status_history.py tests/test_site_manager_scope.py tests/test_asset_unit_rules.py tests/test_asset_unit_issue_rules.py tests/test_asset_units_db.py tests/test_asset_units_issue_db.py tests/test_asset_unit_reports.py tests/test_asset_unit_reports_db.py tests/test_employee_asset_report.py -q
 venv/Scripts/python.exe -m uvicorn server:app --port 8000 --reload   # startup seeds the test DB (admin@securityops.com)
 cd ../frontend && npm run dev                              # Vite :5173, VITE_API_URL defaults to http://localhost:8000
-cd frontend && npm run build                               # the only frontend check (no lint, no tests)
+cd frontend && npm run build                               # frontend production build
+node --test src/utils/response.test.mjs src/utils/labelPrinting.test.mjs  # focused frontend checks
 docker compose -f docker-compose.test.yml down             # wipe the test DB
 ```
-- Only the 7 test files above run without a live server (`test_employee_status_history.py`, `test_site_manager_scope.py` and `test_asset_units_db.py` need the Docker DB and skip otherwise; `test_asset_units_db.py` commits rows for a throwaway org and deletes them itself). Other `backend/tests/*.py` are live-server tests (`REACT_APP_BACKEND_URL`)
+- Only the 12 test files above run without a live server (`test_employee_status_history.py`, `test_site_manager_scope.py`, `test_asset_units_db.py`, `test_asset_units_issue_db.py` and `test_asset_unit_reports_db.py` need the Docker DB and skip otherwise; the three `test_asset_unit*_db.py` files commit rows for throwaway orgs and delete them themselves; `test_employee_asset_report.py` runs the report endpoint against SQLite stubs and needs `httpx`). Other `backend/tests/*.py` are live-server tests (`REACT_APP_BACKEND_URL`)
   that assume pre-existing data: on an empty seeded DB 68 pass / 11 fail / 34 error (KI-43). `test_assets.py` is dead.
 - Never use root `docker-compose.yml` (it loads `backend/.env` = production).
 - Not verified: Docker image builds, the deploy pipeline/scripts (YAML and PowerShell parse only), `gcloud` rollback, GitHub Actions.
@@ -44,7 +45,9 @@ docker compose -f docker-compose.test.yml down             # wipe the test DB
 - "Still issued" = `quantity_returned < quantity_issued`, never `return_status`.
 - Inventory items are `tracking_mode` `bulk` (counts, default) or `individual` (rows in `asset_units`, codes `SHORT-REGION-0001`).
   Count flows (receive/issue/return/write-off/adjust) return 409 for individual items (`utils/asset_units.ensure_count_based`).
-  Unit serials come only from the atomic `asset_unit_counters` upsert, never max+1. Stores/units are admin/director/hr write,
+  Unit serials come only from the atomic `asset_unit_counters` upsert, never max+1. Units are issued/returned by code (`POST /asset-units/issue|return`,
+  helpers in `utils/asset_unit_ops.py`, row-locked, all-or-nothing, client-local dates); item counts for individual items are derived from unit statuses;
+  abscond/recover/offboard-with-units are admin/director/hr only; only `issued` units count as held for the kit. Stores/units are admin/director/hr write,
   zone_manager read-only via `stores.region_id`, site_manager denied.
 - Frontend: `.js` files contain JSX; `@/` = `src/`; call the API only via `@/lib/api`; invalidate React Query keys after
   mutations (staleTime 5 min). API JSON is snake_case.
@@ -79,4 +82,4 @@ docker compose -f docker-compose.test.yml down             # wipe the test DB
 - Path-scoped rules: `.claude/rules/`. Workflows: `/plan-feature /fix-bug /db-change /ship-check /release /update-docs /next-improvement`.
 - Docs say "Unverified" where inferred. Where code and docs disagree, the code wins: fix the doc.
 
-Site-manager HTTP regression: `tests/test_site_manager_scope.py` requires the disposable Docker DB and httpx; fixtures and endpoint writes are rolled back. Latest Alembic head: `c9e1a3b5d7f2`. Site managers use `site_scope.py` plus an API permission dependency; full-access and zone-manager behavior remains inline.
+Site-manager HTTP regression: `tests/test_site_manager_scope.py` requires the disposable Docker DB and httpx; fixtures and endpoint writes are rolled back. Latest Alembic head: `d5b8e1f3a7c4`. Site managers use `site_scope.py` plus an API permission dependency; full-access and zone-manager behavior remains inline.

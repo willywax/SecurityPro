@@ -1,5 +1,5 @@
 ---
-last_updated: 2026-11-05
+last_updated: 2026-11-06
 generated_by: codebase analysis
 status: auto-generated — keep in sync when making changes
 ---
@@ -87,7 +87,9 @@ table reflects what the backend actually enforces.
 | Employees: create/update/delete/detail + sub-resources (bank, referees, NOK, history, documents, photo, contracts-legacy, offboard, rehire) | ✅ | ✅ | ✅ | ✅ (not scoped) | none |
 | Employees for issuance picker | ✅ | ✅ | ✅ | 🔒 | inline UserZoneAssignment filter |
 | Issue asset to employee (`/employees/{id}/assets/issue`) | ✅ | ✅ | ✅ | 🔒 (employee's region must be in ZM zones) | `GUARD_KIT_MANAGE_ROLES ∪ {zone_manager}` |
-| Bulk return / absconded (`/employees/{id}/assets/bulk-return`) | ✅ | ✅ | ✅ | ✅ (not scoped) | none |
+| Bulk return / absconded (`/employees/{id}/assets/bulk-return`) | ✅ | ✅ | ✅ | ✅ (count lines not scoped; unit returns 🔒, unit absconded ✗) | none for counts; units: see asset-units |
+| Issue / return units (`/asset-units/issue`, `/return`) | ✅ | ✅ | ✅ | 🔒 guard + store in ZM zones, employees only | `ISSUE_ROLES` |
+| Abscond / recover units, offboard that touches units | ✅ | ✅ | ✅ | ✗ | `WRITE_ROLES` |
 | Contracts: create/patch/terminate/renew/run-expiry-check | ✅ | ✅ | ✅ | ✅ | none |
 | Contracts: extend | ✅ | ❌ | ✅ | ✅ (not scoped) | `EXTEND_ALLOWED_ROLES = {admin, hr, zone_manager}` |
 | Clients: list | ✅ | ✅ | ✅ | 🔒 (clients with ≥1 site in ZM zones) | clients.py |
@@ -113,7 +115,13 @@ table reflects what the backend actually enforces.
 | Inventory: set `short_code` / `tracking_mode` (create or update) | ✅ | ✅ | ✅ | ❌ | inline `WRITE_ROLES` |
 | Stores `/stores`: list / detail | ✅ | ✅ | ✅ | 🔒 (store's region in ZM zones; the central store is hidden) | `require_read_role` + `store_scope` |
 | Stores: create / update | ✅ | ✅ | ✅ | ❌ | `require_write_role` |
-| Asset units: list / detail / summary | ✅ | ✅ | ✅ | 🔒 (unit's store in ZM zones) | `require_read_role` + `store_scope` |
+| Asset units: list / detail / summary / by-code / labels | ✅ | ✅ | ✅ | 🔒 (unit's store in ZM zones) | `require_read_role` + `store_scope` |
+| Reports: `POST /reports/employee-assets` | ✅ | ✅ | ✅ | 🔒 (zone/region in ZM zones; unit sections by the holder's/store's zone, see below) | `READ_ROLES` + `get_zone_ids_for_user` |
+
+`site_manager` is stopped before any handler by `enforce_site_manager_permissions` (attached to the whole `/api` router): non-GET is
+always 403 and GET works only on employees, sites, clients, daily-logs, events, allocations and organization. So `/reports`, `/issuances`,
+`/dashboard`, `/store`, `/stores`, `/inventory` and `/asset-units` are all 403 for that role; the explicit `READ_ROLES` checks in the unit
+code are defence in depth if that allowlist ever grows.
 | Asset units: register / replace / write-off | ✅ | ✅ | ✅ | ❌ | `require_write_role` |
 | Issuances: `POST /issuances` | ✅ | ✅ | ✅ | 🔒 employee-type only, employee in ZM zones | inline |
 | Issuances: list | ✅ | ✅ | ✅ | 🔒 assigned zones | zone_scope helper |
@@ -225,7 +233,7 @@ Base: `/api/dashboard` · File: `backend/routers/dashboard.py`
 GET /api/dashboard
   Auth: any (not zone-scoped)
   Returns: `{stats: {total_employees, active_employees, active_clients, active_sites, outstanding_assets, active_users, unassigned_guards}, recent_activity: [{id, type: employee|client|site|asset, title, description, created_at, href}]}` — recent_activity = newest 3 of each type, merged, top 6.
-  Business rules: `outstanding_assets = Σ(quantity_issued − quantity_returned)`; `unassigned_guards` = active employees with availability `available`.
+  Business rules: `outstanding_assets = Σ(quantity_issued − quantity_returned)` **plus the individually tracked units that are `issued` right now** (admin/director/hr: all; zone_manager: units held by guards/sites in their zones, while the bulk part is still org-wide; lost, absconded and in-store units are not counted); `unassigned_guards` = active employees with availability `available`.
 
 GET /api/dashboard/zone-manager
   Auth: zone_manager only (403 otherwise)
@@ -293,7 +301,12 @@ GET /api/employees/{employee_id}/assets
 
 GET /api/employees/{employee_id}/assets/overview
   Auth: any
-  Returns: `{active_issuances: [AssetIssuanceResponse where quantity_outstanding > 0], kit_summary: {total_kit_items, required_items, issued_kit_items, issued_required, kit_score, required_score, kit_complete, missing_required: [{item_id, item_name}], missing_optional}, available_inventory: [{item_id, item_name, asset_type_name, available_count, unit_cost, is_kit_item, is_required_kit, already_issued_to_employee}]}`
+  Returns: `{active_issuances: [AssetIssuanceResponse where quantity_outstanding > 0], kit_summary: {total_kit_items, required_items, issued_kit_items, issued_required, kit_score, required_score, kit_complete, missing_required: [{item_id, item_name}], missing_optional}, available_inventory: [{item_id, item_name, asset_type_name, available_count, unit_cost, is_kit_item, is_required_kit, already_issued_to_employee, tracking_mode, short_code}], active_units: [HeldUnit]}`
+  Phase 2: `active_units` = units the employee holds (status `issued`); empty for roles without unit access. `available_inventory` now includes individual items (`tracking_mode = individual`): `available_count` = units `in_store` (zone managers: only stores in their zones) and they are issued by unit code, not quantity. A kit item counts as held when the guard has an outstanding count issuance **or at least one issued unit** of it; `lost`/`absconded` units never count. (site_manager gets 403 from the permission dependency.)
+
+GET /api/employees/{employee_id}/assets/units
+  Auth: admin, director, hr, zone_manager (site_manager 403)
+  Returns: `[HeldUnit]` = `{unit_id, unit_code, item_id, item_name, asset_type_name, size, condition, issue_date, store_id, store_name, is_kit_item, is_required_kit}` — units currently `issued` to the employee (the offboard modal and Assets tab). Not zone-scoped (KI-21).
 
 POST /api/employees/{employee_id}/assets/issue
   Auth: admin, director, hr, zone_manager (🔒 ZM: employee's region must be in ZM zones; employees without a region → 403)
@@ -302,9 +315,10 @@ POST /api/employees/{employee_id}/assets/issue
   Business rules: employee must be `active`/`rehired`; quantity ≤ available; increments `issued_count`; writes issuance (`status=active`, `return_status=pending`) + `issue` transaction.
 
 POST /api/employees/{employee_id}/assets/bulk-return
-  Auth: any
-  Body: `{returns: [{issuance_id, quantity_returned, return_condition, notes?}], absconded: [{issuance_id, quantity_absconded, notes?}]}`
-  Returns: `{message}`
+  Auth: count lines: any (unchanged, KI-20). Unit lines (Phase 2): `unit_returns` need admin/director/hr/zone_manager (🔒 ZM: guard in their zones, receiving store in their zones); `unit_absconded` needs admin/director/hr. Checked before any write.
+  Body: `{returns: [{issuance_id, quantity_returned, return_condition, notes?}], absconded: [{issuance_id, quantity_absconded, notes?}], unit_returns?: [{unit_id, condition (good|fair|poor|damaged|lost), notes?}], unit_absconded?: [{unit_id, notes?}], unit_return_date?, unit_receiving_store_id?}` — the unit fields default to empty, so existing clients are unchanged. `unit_return_date` (the client's local date) is **required (400)** when any unit entry is present.
+  Returns: `{message, units_returned, units_absconded}`
+  Unit rules: units must be `issued` to this employee (404 held by someone else, 409 not issued); same mapping, dates and receiving-store defaults as `POST /asset-units/return`; absconded units keep their holder. Units and count lines share one transaction: any error rolls everything back.
   Business rules: returns — quantity must be 1..outstanding; updates quantity_returned, status and return_status (partially_/fully_returned), decrements `issued_count`, writes `return` transaction. Absconded — quantity capped at outstanding; sets `absconded=true`, `return_status=absconded`, `status=lost`; decrements issued_count **and** current_count, increments written_off_count; writes a `written_off_register` row (reason `absconded`) and a `write_off` transaction. All in one transaction.
 
 Bank accounts:
@@ -355,8 +369,9 @@ Documents (GCS — current):
 
 POST /api/employees/{employee_id}/offboard
   Auth: any
-  Body: `{departure_reason: resigned|terminated|contract_expired|absconded|other, last_working_date, departure_notes?, end_active_contract=true, asset_returns: [ReturnItem], asset_absconded: [{issuance_id, quantity_absconded, notes?}]}`
-  Returns: EmployeeResponse + `{assets_returned, assets_absconded, assets_outstanding}`
+  Body: `{departure_reason: resigned|terminated|contract_expired|absconded|other, last_working_date, departure_notes?, end_active_contract=true, asset_returns: [ReturnItem], asset_absconded: [{issuance_id, quantity_absconded, notes?}], unit_returns?: [{unit_id, condition, notes?}], unit_absconded?: [{unit_id, notes?}], unit_return_date? (default last_working_date), unit_receiving_store_id?}`
+  Returns: EmployeeResponse + `{assets_returned, assets_absconded, assets_outstanding, units_returned, units_absconded, units_outstanding}`
+  Units (Phase 2): **any offboard that touches units, including the automatic abscond of an `absconded` departure that holds units, requires admin/director/hr (403 otherwise); this is checked before any write, so a refused request changes nothing.** The employee's `issued` units are returned/absconded in the same transaction; with an `absconded` departure every unit not listed as returned is marked `absconded` (holder kept). Units not mentioned on a non-absconded departure stay `issued` (`units_outstanding`). Dates: `unit_return_date` may not be in the future or before a touched unit's issue date (400). Count lines keep their existing behaviour (no role check, KI-20).
   Business rules: logs a status-history row (active/rehired → departure status). Only `active`/`rehired` employees (else 400). Outstanding issuances = `return_status in (pending, partially_returned)`. Processes listed returns; if reason is `absconded`, **all** remaining outstanding issuances are absconded (written off), otherwise only listed ones. Closes the current employment period (if `current_period_id` set). Status mapping: resigned→resigned, terminated→terminated, contract_expired→inactive, absconded→absconded, other→inactive; sets `termination_date`. If `end_active_contract`, active contract → `terminated`. Ends the active site allocation, sets availability `available`, clears `current_site_id`. Offboarding is allowed with assets still outstanding.
 
 POST /api/employees/{employee_id}/rehire
@@ -674,14 +689,14 @@ DELETE /api/asset-types/{type_id} → 400 if any inventory item uses it.
 ### Store
 Base: `/api/store` · File: `backend/routers/store.py`
 
-GET /api/store → `{id, org_id, store_name, location, address, manager_id, manager_name, phone, notes, status, created_at, total_item_types, total_units, total_issued, total_value}` (404 "Store not found" if not seeded). Totals over **active** items.
+GET /api/store → `{id, org_id, store_name, location, address, manager_id, manager_name, phone, notes, status, created_at, total_item_types, total_units, total_issued, total_value, lost_units, absconded_units}` (404 "Store not found" if not seeded). Totals over **active bulk items** (count fields) **plus the individually tracked units whose `store_id` is this store**: `total_units`/`total_value` add units in `in_store`, `issued` or `damaged` (the same statuses as an item's derived `current_count`), `total_issued` adds `issued` units, `total_item_types` adds the individual items that have such units here. `lost_units` / `absconded_units` are shown separately and are **not** added. Units are included only for admin/director/hr, and for a zone manager only when this store is in their zones (the legacy endpoint returns the oldest store, which is often the central one: then bulk figures only).
 PATCH /api/store — Body `{store_name?, location?, address?, manager_id?, phone?, notes?, status?}` → same shape.
 Legacy singleton: both operate on the **oldest** store of the org (`ORDER BY created_at, id`). Prefer `/api/stores` below.
 
 ### Stores (one per region + optional central)
 Base: `/api/stores` · File: `backend/routers/stores.py` · Auth: admin/director/hr read+write, zone_manager read-only (🔒), site_manager 403.
 
-StoreOut: `{id, org_id, store_name, region_id, region_name, region_code, zone_id, manager_id, manager_name, location, address, phone, notes, status, unit_count, created_at}`
+StoreOut: `{id, org_id, store_name, region_id, region_name, region_code, zone_id, manager_id, manager_name, location, address, phone, notes, status, unit_count, owned_unit_count, issued_unit_count, lost_unit_count, absconded_unit_count, unit_value, created_at}` — `unit_count` is every unit row (written-off included); `owned_unit_count` = in_store + issued + damaged (as an item's `current_count`), `unit_value` values those (unit cost, else item cost); lost/absconded are separate counters.
 
 GET /api/stores — Params `status_filter?`, `region_id?` → `[StoreOut]`. Zone managers get only stores whose region is in their zones (the central store, which has no region, is never returned); no zones → `[]`.
 POST /api/stores — Body `{store_name, region_id?, manager_id?, location?, address?, phone?, notes?}` → 201. 404 unknown region/manager; 409 if the region already has a store, or if `region_id` is null and a central store exists.
@@ -691,12 +706,17 @@ PATCH /api/stores/{store_id} — Body any of the create fields plus `status` (`a
 ### Inventory
 Base: `/api/inventory` · File: `backend/routers/inventory.py`
 
-ItemResponse: `{id, org_id, store_id, asset_type_id, asset_type_name, item_name, description, unit_cost, current_count, issued_count, available_count, written_off_count, total_value, notes, status, short_code, tracking_mode, created_at}`
+ItemResponse: `{id, org_id, store_id, asset_type_id, asset_type_name, item_name, description, unit_cost, current_count, issued_count, available_count, written_off_count, total_value, notes, status, short_code, tracking_mode, created_at, unit_counts, registered_count}` (`unit_counts`/`registered_count` are null for bulk items)
 
-Individual tracking (`tracking_mode`): `bulk` (default, count-based, unchanged) or `individual` (units in `asset_units`; count fields stay 0 and
-are not updated by unit registration, KI-49). `receive`, `write-off`, `adjust`, `POST /issuances`, `POST /issuances/{id}/return` and
-`POST /employees/{id}/assets/issue` return **409** "tracked individually" for individual items. The employee assets overview
-(`available_inventory`) lists bulk items only.
+Individual tracking (`tracking_mode`): `bulk` (default, count-based, unchanged) or `individual` (units in `asset_units`). For individual items every
+number in ItemResponse is **derived from unit statuses on each read** (the stored count columns stay 0 and are never written):
+`unit_counts` = `{in_store, issued, damaged, lost, absconded, written_off}` (always all six keys), `registered_count` = every unit row = `sum(unit_counts)`,
+`current_count` = in_store + issued + damaged, `issued_count` = issued, `available_count` = in_store, `written_off_count` = written_off, and `total_value`
+covers the same statuses as `current_count` (per unit `unit_cost`, falling back to the item's `unit_cost`). **lost and absconded are in neither
+`current_count` nor `written_off_count`**; show them as their own tiles. Org-wide, not zone-scoped (like the rest of `/inventory`).
+Store totals (`GET /store`, `/stores`), the dashboard counter, the issuances summary and the asset reconciliation report now include units (closed KI-49 / KI-52 on the backend). `receive`, `write-off`, `adjust`, `POST /issuances`,
+`POST /issuances/{id}/return` and `POST /employees/{id}/assets/issue` return **409** "tracked individually" for individual items; issue them by unit
+code with `POST /asset-units/issue`.
 
 GET /api/inventory — Params `asset_type_id`, `status_filter` → `{items: [ItemResponse], total}` (not paginated)
 POST /api/inventory — Body `{asset_type_id, item_name, description?, unit_cost?, initial_count=0, notes?, short_code?, tracking_mode="bulk", store_id?}` → 201; `store_id` defaults to the org's oldest store (404 "Store not configured" if none); `initial_count>0` writes a `receive` transaction ("Initial stock"). `short_code` is trimmed/uppercased, 2–4 letters (400), unique per org (409); `individual` requires a short code and `initial_count = 0` (400). Sending `short_code` or `individual` needs admin/director/hr (403).
@@ -720,22 +740,47 @@ GET /api/inventory/{item_id}/transactions → `[{id, item_id, transaction_type, 
 GET /api/inventory/{item_id}/issuances — Params `status_filter` → list of issuance dicts.
 
 ### Asset Units (individually tracked)
-Base: `/api/asset-units` · File: `backend/routers/asset_units.py` · Auth: admin/director/hr read+write, zone_manager read-only (🔒 unit's store in their zones; central store units hidden), site_manager 403, other org 404. Static paths (`/register`, `/summary`) precede `/{unit_id}`.
+Base: `/api/asset-units` · File: `backend/routers/asset_units.py` (DB operations in `utils/asset_unit_ops.py`) · Auth: admin/director/hr read+write; zone_manager reads units of stores in their zones (central store units hidden) and, since Phase 2, **issues and returns** (🔒 below); site_manager 403 everywhere; other org 404. Static paths (`/register`, `/issue`, `/return`, `/abscond`, `/lookup`, `/summary`, `/labels`, `/by-code/{code}`) precede `/{unit_id}`.
 
-UnitOut: `{id, org_id, item_id, item_name, short_code, store_id, store_name, series_region_code, unit_code, serial_no, status, condition, holder_type, holder_id, size, manufacturer_serial, purchase_date, unit_cost, replaces_unit_id, generation, created_at, events: [{id, event_type, from_status, to_status, holder_type, holder_id, store_id, actor_id, actor_name, notes, created_at}]}` (`events` only on detail, replace and write-off responses)
+UnitOut: `{id, org_id, item_id, item_name, short_code, store_id, store_name, series_region_code, unit_code, serial_no, status, condition, holder_type, holder_id, holder_name, issue_date, size, manufacturer_serial, purchase_date, unit_cost, replaces_unit_id, generation, created_at, events: [{id, event_type, event_date, condition, cross_region, from_status, to_status, holder_type, holder_id, holder_name, store_id, store_name, actor_id, actor_name, notes, created_at}], replaces_chain: [{id, generation, status, created_at}], replaced_by: {id, generation, status, created_at}|null}` (`events`, `replaces_chain` and `replaced_by` only on detail, by-code, replace and write-off responses). `replaces_chain` = the earlier generations of the same code, oldest first; `replaced_by` = the next generation. Both only list generations in stores the caller may see (a zone manager does not see a replacement that landed in another zone). Event `holder_name`/`store_name` are looked up now (null when the employee/site no longer exists). `event_type`: registered | replacement_registered | replaced | issued | returned | marked_lost | absconded | recovered | written_off. `event_date` is the business date the client sent; `condition` is the exact return condition; `cross_region` is set on `issued`.
 
 POST /api/asset-units/register
   Body: `{item_id, store_id, quantity (1..500), series_region_code?, condition="good" (good|fair|poor), size?, unit_cost?, purchase_date?, manufacturer_serials? (one per unit), notes?}`
   Returns: 201 `{units: [UnitOut], codes: ["RIF-DSM-0001", …]}` — N units, N `registered` events and the counter update in **one transaction**.
   Rules: item must be `individual`, active, with a short code (409); store active (409). Series = the store's region code (409 if the region has no code; 400 if `series_region_code` disagrees). A regionless (central) store requires `series_region_code`, which must match an existing region code (400). Serials are allocated atomically (`asset_unit_counters`), so concurrent registrations never collide. Count fields are not touched. Codes grow to five digits after 9999.
 
+POST /api/asset-units/issue
+  Auth: admin, director, hr, zone_manager (🔒 ZM: guard in their zones, unit's store in their zones; sites are admin/director/hr only → 403). site_manager 403.
+  Body: `{holder_type: employee|site, holder_id, unit_codes: [str] (1..500, case-insensitive, no duplicates), issue_date, issue_condition?, notes?}` — `issue_date` is the client's **local** date and is required (no UTC default, KI-19); more than one day ahead of the server's UTC date → 400.
+  Returns: 201 `{units: [UnitOut], codes, cross_region_codes}`
+  Rules: **all or nothing in one transaction.** Rows are locked `FOR UPDATE ORDER BY id`, so two concurrent issues of the same unit → exactly one 201, the other 409. Unknown codes (and, for a ZM, codes of stores outside their zones) → 404 naming them; units not `in_store` → 409 naming every offending code with its status. Holder: employee must be `active`/`rehired` (400); site must exist. Sets `status=issued`, holder, `issue_date`, writes an `issued` event with the issuing store (the unit's own `store_id`) and `cross_region`. Cross-region issuing is never blocked: `cross_region` = the unit's store region and the holder's region are both known and differ (a regionless central store or holder is never cross-region). Count fields and `inventory_issuances` are not touched.
+
+POST /api/asset-units/return
+  Auth: admin, director, hr, zone_manager (🔒 ZM: only `issued` units held by guards in their zones, receiving store in their zones; never site-held units; never recovery). site_manager 403.
+  Body: `{returns: [{unit_id | unit_code (exactly one), condition: good|fair|poor|damaged|lost, notes?}], return_date, receiving_store_id?}` — `return_date` is the client's local date, required; not in the future and **not before the unit's `issue_date`** (400).
+  Returns: `{units: [UnitOut], codes}`
+  Mapping: good → `in_store` (condition good), fair → `in_store` (fair), poor → `damaged` (condition poor), damaged → `damaged` (condition poor; the event keeps `damaged`), lost → `lost`. The unit's `store_id` becomes the receiving store (default: the holder's region store, else the unit's current store); a `lost` unit keeps its store. Holder is cleared (the event keeps the snapshot); `issue_date` is cleared except for `lost`. Event: `returned` (or `marked_lost`) with `condition` and `event_date`.
+  **Recovery:** `lost` and `absconded` units may also be returned here by admin/director/hr only (403 otherwise, checked before any write): same mapping except `lost` is 400, event type `recovered`. Other statuses → 409. All or nothing.
+
+POST /api/asset-units/abscond
+  Auth: admin, director, hr only (zone_manager and site_manager 403 before any write)
+  Body: `{unit_codes: [str], absconded_date, notes?}` → `{units, codes}`
+  Rules: units must be `issued` (409); date rules as for returns. Sets `absconded`, **keeps the holder and `issue_date`** for the record, writes an `absconded` event. Count fields untouched. Bulk-return and offboard use the same operation.
+
+POST /api/asset-units/lookup
+  Auth: admin, director, hr, zone_manager (site_manager 403); read-only, no locks
+  Body: `{unit_codes: [str]}` → `[{unit_code, found, issuable, unit_id, status, item_name, size, store_id, store_name}]` — preview typed/pasted/range-expanded codes before issuing. A ZM does not see units of other zones (`found=false`).
+
 GET /api/asset-units/summary — Params `item_id?` → `{rows: [{store_id, store_name, region_code, status, count}], totals_by_status: {status: n}, total}` (grouped by store and status, scoped like the list).
-GET /api/asset-units — Params `item_id`, `store_id`, `status_filter`, `search` (unit code or manufacturer serial), `page=1`, `page_size=50` (≤100) → `{asset_units: [UnitOut], total, page, page_size, total_pages}`
-GET /api/asset-units/{unit_id} → UnitOut with events (403 outside zone, 404 other org).
+GET /api/asset-units — Params `item_id`, `store_id`, `status_filter`, `holder_type`, `holder_id`, `search` (unit code or manufacturer serial), `page=1`, `page_size=50` (≤100) → `{asset_units: [UnitOut], total, page, page_size, total_pages}`
+GET /api/asset-units/by-code/{unit_code} → UnitOut detail (case-insensitive) — the newest generation of that code the caller may see. A zone manager gets **404** (not 403) for a unit outside their zones so the search box does not reveal it; other org 404; site_manager 403.
+GET /api/asset-units/labels — Params `item_id?`, `store_id?`, `status_filter?`, `search?`, `series_region_code?`, `serial_from?`, `serial_to?` (≥1; `serial_from > serial_to` → 400; a bad series code → 400) → `{labels: [{unit_id, unit_code, item_id, item_name, short_code, size, status, store_name}], total, limit: 500, truncated}`. Read-only feed for label printing: a code range is `item_id + series_region_code + serial_from..serial_to`. Written-off units are left out unless `status_filter=written_off`. Ordered by item short code, series, serial. **Capped at 500 rows**: when `total > 500`, `truncated=true` and only the first 500 come back, so the client must warn "narrow the selection". Same scope as the list; printing labels writes no history.
+GET /api/asset-units/{unit_id} → UnitOut with events and the replacement chain (403 outside zone, 404 other org).
 
 POST /api/asset-units/{unit_id}/write-off
+  Auth: admin/director/hr
   Body: `{reason}` — at least 10 characters after trimming (400).
-  Rules: only from `in_store` or `damaged` (409 otherwise, including `issued`/`lost`/`absconded`/`written_off`); sets `written_off`, clears the holder, writes a `written_off` event; does **not** touch count fields.
+  Rules: allowed from `in_store`, `damaged`, `lost` and `absconded`. An `issued` unit is refused (409): return it, or mark it lost/absconded, first. `written_off` → 409. Sets `written_off`, clears the holder and `issue_date` (the `written_off` event keeps the holder snapshot); does **not** touch count fields.
 
 POST /api/asset-units/{unit_id}/replace
   Body: `{store_id?, condition="good", size?, manufacturer_serial?, unit_cost?, purchase_date?, notes?}` (size defaults to the old unit's)
@@ -773,7 +818,14 @@ GET /api/issuances/paginated → `{issuances: [IssuanceResponse], total, summary
   quantity_returned >= quantity_issued, excluding lost/absconded. Lost excludes Absconded.
   Legacy status_filter filters stored status exactly and intersects other filters.
   Summary: `{total_issued: int, total_returned: int, total_outstanding: int,
-  total_value_outstanding: decimal}` across ALL matching rows before pagination.
+  total_value_outstanding: decimal, unit_outstanding: int, unit_value_outstanding: decimal}` across ALL matching rows before pagination.
+  **Units:** `total_outstanding` and `total_value_outstanding` include individually tracked units (they are not rows in
+  `inventory_issuances`); `unit_outstanding` / `unit_value_outstanding` are that part on its own. `total_issued` / `total_returned`
+  stay issuance-row counts only. Units follow the same filters: `issued_to_type` (holder type), `item_id`, `asset_type_id`, issue-date
+  range, and the holder's zone/region (a zone manager only gets units held in their zones). `return_status` picks the unit status:
+  active/all → `issued`, `returned` → none, `lost` → `lost` (placed by the unit's store zone, the holder is cleared), `absconded` →
+  `absconded`. A legacy `status_filter` other than `active`/`all` hides units. Value = unit cost, else the item's cost, else 0.
+  The `data`/`issuances` rows are unchanged (units are listed from `/asset-units`).
   Totals are units, while `total` counts records. Outstanding = max(issued - returned, 0)
   per row, including lost/absconded quantities when those rows match, following quantity-based
   outstanding rules. Value = outstanding × current inventory unit cost (null cost = 0),
@@ -821,7 +873,8 @@ POST /api/reports/employees
   Returns: `{employees: [row dict with selected field groups], total_count, returned_count, is_preview}` — preview limits to 10 rows. Sorted by first/last name.
 
 POST /api/reports/employee-assets
-  Auth: authenticated; assigned-zone scope via get_zone_ids_for_user. Admin/director/hr have full access.
+  Auth: admin/director/hr/zone_manager (`READ_ROLES`); any other role (site_manager) → 403 for the whole endpoint, checked first;
+  assigned-zone scope via get_zone_ids_for_user. Admin/director/hr have full access.
   Body: `{zone_id?: uuid, region_id?: uuid, item_ids: uuid[] (min 1), format: "json"|"csv" = "json"}`.
   A zone or region is required. Region-only requests derive the zone; a supplied region must belong
   to the supplied zone (400 otherwise). Zone/region outside assigned zones → 403, including users
@@ -837,20 +890,41 @@ POST /api/reports/employee-assets
   fully returned issuances. Site-type and lost/absconded holdings are excluded. Non-selected items
   qualify non-active employees for inclusion but do not contribute to selected-item cells or totals.
   Non-active employees without outstanding assets are excluded.
+  **Individually tracked items (Phase 3, read from `asset_units`; units are never in `inventory_issuances`):** for such an item an
+  employee's cell lists the unit codes held: `{item_name, has_asset, quantity (= number of units), unit_codes: [{code, size|null}] (sorted),
+  issue_date (earliest)}`; only `issued` units of **active/rehired** employees count there (an absconded or lost unit is not "held").
+  Bulk items keep the old cell shape (no `unit_codes`). Three unit sections, all limited to the selected items, zone/region and org:
+  1. `employees[].assets` — held units, grouped by the employee's zone.
+  2. `former_employee_units` — **issued** units whose holder is an employee who is NOT active/rehired (resigned, terminated, absconded,
+     inactive…), by the holder's zone/region. Such an employee is not listed in `employees` for units (only if they also hold a bulk item):
+     `[{employee_id, employee_code, guard_no, first_name, last_name, phone_1, employment_status, region_name, zone_name,
+     units: [{unit_id, unit_code, item_id, item_name, size, issue_date}]}]`.
+  3. `lost_absconded_units` — `[{unit_id, unit_code, item_id, item_name, size, status: lost|absconded, holder_type, holder_name,
+     store_name, region_name, zone_name, issue_date, event_date}]`. **Absconded** units are placed by the holder's zone (the holder is kept);
+     **lost** units have no holder, so they are placed by their **store's** zone (a lost unit in the central store appears in no zone's report).
+     `event_date` = the date on the latest `absconded` / `marked_lost` event.
+  A unit held by an in-zone guard shows up even when its store is in another zone (placement is by the holder, so a zone manager reconciles
+  their own guards completely); the unit pages stay store-scoped. Sites holding units are not part of this employee report.
   JSON: `{filters_used: {zone_name, region_name|null, items: [{item_id, item_name}]},
-    summary: {total_employees, per_item: [{item_id, item_name, employees_with_item, total_outstanding_qty}]},
+    summary: {total_employees, per_item: [{item_id, item_name, tracking_mode: bulk|individual, employees_with_item, total_outstanding_qty,
+      former_employee_units, lost_units, absconded_units}]},
     employees: [{employee_id (UUID), employee_code, guard_no, first_name, last_name, phone_1,
       region_id, region_name, zone_id, zone_name, site_name,
-      assets: {item_uuid: {item_name, has_asset, quantity, issue_date|null}},
-      assets_held_count, assets_missing_count}]}`.
+      assets: {item_uuid: {item_name, has_asset, quantity, issue_date|null, unit_codes? (individual items only)}},
+      assets_held_count, assets_missing_count}],
+    former_employee_units: [...], lost_absconded_units: [...]}`.
+  (The three per-item counters are 0 for bulk items.)
   Every selected item appears in each employee's assets map; missing means false/0/null. Summary uses
   exactly the returned holdings, counts distinct employees per item, and includes zero-count selections.
   API/CSV/UI/print order: employees holding none of the selected items last across all regions;
   within each section, region then held count descending then last name. Held/missing count distinct
   selected items, not units. Active employees without assets receive false/0/null for every selected item.
   CSV: UTF-8 with BOM; columns Guard No, Name, Phone, Region, Zone, Site, one column per selected
-  item, Total Held, Total Missing. Item cells are "Yes - N" or "No". Spreadsheet formulas in text cells
-  are neutralized. Attachment filename: `reconciliation-{zone}-{date}.csv`.
+  item, Total Held, Total Missing. Item cells are "Yes - N" or "No"; for individual items "Yes - N: CODE (size), CODE". After the
+  employee rows, a blank row and a titled block "Issued to former employees" (Guard No, Name, Phone, Employment status, Region, Zone,
+  Unit codes) and "Lost and absconded units" (Unit code, Item, Size, Status, Holder, Store, Region, Zone, Date) are appended **only when
+  they have rows**, so reports without individual items keep the old CSV. Spreadsheet formulas in text cells
+  are neutralized (also in the new blocks). Attachment filename: `reconciliation-{zone}-{date}.csv`.
   UI: Asset Reconciliation tab on the existing employee report page; searchable zone/region controls,
   grouped inventory checkboxes, group Select All, Select Kit Items, JSON results, CSV download and
   isolated landscape print window with company header, summary, full table and page counters.

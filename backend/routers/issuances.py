@@ -16,7 +16,8 @@ from models.enums import EmploymentStatus
 from models.site import Site
 from models.zone import Region, Zone
 from middleware.zone_scope import get_zone_ids_for_user
-from utils.asset_units import ensure_count_based
+from utils.asset_unit_reports import issued_unit_summary
+from utils.asset_units import READ_ROLES, ensure_count_based
 from utils.auth import get_token_data
 
 router = APIRouter(prefix="/issuances", tags=["Issuances"])
@@ -74,10 +75,14 @@ class IssuanceResponse(BaseModel):
 
 
 class IssuanceSummary(BaseModel):
+    # total_issued / total_returned count issuance rows (bulk items) only; units have no per-row issued/returned
+    # quantities. total_outstanding and total_value_outstanding INCLUDE individually tracked units (unit_* below).
     total_issued: int = 0
     total_returned: int = 0
     total_outstanding: int = 0
     total_value_outstanding: Decimal = Decimal("0")
+    unit_outstanding: int = 0                         # the part of total_outstanding that is individually tracked units
+    unit_value_outstanding: Decimal = Decimal("0")
 
 
 class IssuanceCollectionResponse(BaseModel):
@@ -201,6 +206,23 @@ async def summarize_issuances(db, query):
         func.coalesce(func.sum(filtered.c.value), 0).label("total_value_outstanding"),
     ).select_from(filtered))).one()
     return row.total, IssuanceSummary(**row._mapping)
+
+
+async def add_unit_totals(db, token_data, summary: IssuanceSummary, **filters) -> IssuanceSummary:
+    """Add individually tracked units to the outstanding totals (KI-52). Same filters and holder geography as the
+    issuance rows; zone managers only get units held in their zones. Roles outside the unit endpoints' read set
+    (site_manager) get the bulk figures only."""
+    role = token_data.get("role", "")
+    if role not in READ_ROLES:
+        return summary
+    org_id = UUID(token_data["org_id"])
+    allowed = await get_zone_ids_for_user(UUID(token_data["sub"]), role, org_id, db)
+    units, value = await issued_unit_summary(db, org_id, allowed, **filters)
+    summary.unit_outstanding = units
+    summary.unit_value_outstanding = Decimal(str(round(value, 2)))
+    summary.total_outstanding += units
+    summary.total_value_outstanding += summary.unit_value_outstanding
+    return summary
 
 
 async def enrich_issuance(db: AsyncSession, iss: InventoryIssuance) -> IssuanceResponse:
@@ -419,6 +441,10 @@ async def list_issuances_paginated(
         return_status=return_status, date_from=date_from, date_to=date_to,
     )
     total, summary = await summarize_issuances(db, query)
+    summary = await add_unit_totals(
+        db, token_data, summary, issued_to_type=issued_to_type, item_id=item_id, zone_id=zone_id, region_id=region_id,
+        asset_type_id=asset_type_id, return_status=return_status, status_filter=status_filter,
+        date_from=date_from, date_to=date_to)
     rows = (await db.execute(query.order_by(
         InventoryIssuance.issue_date.desc(), InventoryIssuance.created_at.desc(), InventoryIssuance.id.desc()
     ).offset((page - 1) * page_size).limit(page_size))).all()
@@ -449,6 +475,10 @@ async def list_issuances(
         return_status=return_status, date_from=date_from, date_to=date_to,
     )
     total, summary = await summarize_issuances(db, query)
+    summary = await add_unit_totals(
+        db, token_data, summary, issued_to_type=issued_to_type, item_id=item_id, zone_id=zone_id, region_id=region_id,
+        asset_type_id=asset_type_id, return_status=return_status, status_filter=status_filter,
+        date_from=date_from, date_to=date_to)
     rows = (await db.execute(query.order_by(
         InventoryIssuance.issue_date.desc(), InventoryIssuance.created_at.desc(), InventoryIssuance.id.desc()
     ))).all()
