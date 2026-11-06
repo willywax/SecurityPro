@@ -33,7 +33,7 @@ import {
 import { USER_MANAGEMENT_ROLES } from '@/constants/userRoles';
 
 const assetsSubNav = [
-  { name: 'Store', href: '/store', icon: Store },
+  { name: 'Stores', href: '/stores', icon: Store },
   { name: 'Inventory', href: '/inventory', icon: Package },
   { name: 'Issuances', href: '/issuances', icon: PackageCheck },
   { name: 'Write-off Register', href: '/write-offs', icon: TrendingDown },
@@ -42,7 +42,7 @@ const assetsSubNav = [
 ];
 
 const zoneManagerAssetsSubNav = assetsSubNav.filter(
-  item => item.href === '/inventory' || item.href === '/issuances'
+  item => item.href === '/stores' || item.href === '/inventory' || item.href === '/issuances'
 );
 
 // allAccess: true = visible to all roles

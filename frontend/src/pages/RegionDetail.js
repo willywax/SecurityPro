@@ -15,7 +15,7 @@ import { formatApiError } from '@/utils/errors';
 import regionService from '@/services/regionService';
 import zoneService from '@/services/zoneService';
 
-const emptyForm = { zone_id: '', region_name: '', notes: '', status: 'active' };
+const emptyForm = { zone_id: '', region_name: '', region_code: '', notes: '', status: 'active' };
 
 const RegionDetail = () => {
   const { id } = useParams();
@@ -51,6 +51,7 @@ const RegionDetail = () => {
     mutationFn: (data) => (isCreate ? regionService.create(data) : regionService.update(id, data)),
     onSuccess: (region) => {
       queryClient.invalidateQueries({ queryKey: ['regions'] });
+      queryClient.invalidateQueries({ queryKey: ['stores'] });
       queryClient.setQueryData(['region', region.id], region);
       toast.success(isCreate ? 'Region created' : 'Region updated');
       if (isCreate) navigate(`/regions/${region.id}`);
@@ -82,6 +83,13 @@ const RegionDetail = () => {
   });
 
   const region = regionQuery.data;
+
+  const save = () => {
+    const code = (formData.region_code || '').trim().toUpperCase();
+    if (code && !/^[A-Z]{2,4}$/.test(code)) { toast.error('Region code must be 2-4 letters (A-Z)'); return; }
+    // An empty code is omitted: the API never clears a code, and sending '' would be rejected.
+    saveMutation.mutate({ ...formData, region_code: code || undefined });
+  };
 
   if (!isCreate && regionQuery.isLoading) {
     return <div className="flex items-center justify-center py-24"><Loader2 className="w-8 h-8 animate-spin text-slate-400" /></div>;
@@ -125,7 +133,7 @@ const RegionDetail = () => {
           {editing ? (
             <>
               <Button variant="outline" onClick={() => { if (isCreate) navigate('/regions'); else { setFormData(region); setEditing(false); } }}>Cancel</Button>
-              <Button onClick={() => saveMutation.mutate(formData)} disabled={saveMutation.isPending} className="bg-[#0F172A] hover:bg-slate-800">
+              <Button onClick={save} disabled={saveMutation.isPending} className="bg-[#0F172A] hover:bg-slate-800">
                 {saveMutation.isPending ? <><Loader2 className="w-4 h-4 mr-2 animate-spin" />Saving...</> : <><Save className="w-4 h-4 mr-2" />{isCreate ? 'Create Region' : 'Save Changes'}</>}
               </Button>
             </>
@@ -197,6 +205,17 @@ const RegionDetail = () => {
                 <Input value={formData.region_name} onChange={(e) => setFormData((f) => ({ ...f, region_name: e.target.value }))} placeholder="e.g. Arusha" />
               </div>
               <div className="space-y-2">
+                <Label>Region Code</Label>
+                <Input
+                  value={formData.region_code || ''}
+                  onChange={(e) => setFormData((f) => ({ ...f, region_code: e.target.value.toUpperCase() }))}
+                  maxLength={4}
+                  placeholder="e.g. DSM"
+                  className="font-mono"
+                />
+                <p className="text-xs text-slate-500">2-4 letters, unique. Used in asset unit codes and locked once units exist.</p>
+              </div>
+              <div className="space-y-2">
                 <Label>Status</Label>
                 <Select value={formData.status} onValueChange={(v) => setFormData((f) => ({ ...f, status: v }))}>
                   <SelectTrigger><SelectValue /></SelectTrigger>
@@ -215,6 +234,7 @@ const RegionDetail = () => {
             <dl className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-x-6 gap-y-4">
               <div><dt className="text-sm font-medium text-slate-500">Region Name</dt><dd className="mt-1 text-sm font-medium text-slate-900">{region?.region_name}</dd></div>
               <div><dt className="text-sm font-medium text-slate-500">Zone</dt><dd className="mt-1 text-sm text-slate-900">{region?.zone_name || '-'}</dd></div>
+              <div><dt className="text-sm font-medium text-slate-500">Region Code</dt><dd className="mt-1 text-sm font-mono text-slate-900">{region?.region_code || '-'}</dd></div>
               <div><dt className="text-sm font-medium text-slate-500">Status</dt><dd className="mt-1"><Badge variant="outline" className={region?.status === 'active' ? 'bg-emerald-100 text-emerald-700 border-emerald-200' : 'bg-slate-100 text-slate-700'}>{region?.status}</Badge></dd></div>
               <div><dt className="text-sm font-medium text-slate-500">Employees</dt><dd className="mt-1 text-sm text-slate-900">{region?.employee_count ?? 0}</dd></div>
               <div><dt className="text-sm font-medium text-slate-500">Sites</dt><dd className="mt-1 text-sm text-slate-900">{region?.site_count ?? 0}</dd></div>

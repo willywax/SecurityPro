@@ -8,6 +8,8 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '.
 import { Loader2, ArrowLeft, Plus } from 'lucide-react';
 import inventoryService from '@/services/inventoryService';
 import assetTypeService from '@/services/assetTypeService';
+import storesService from '@/services/storesService';
+import { useAuth } from '../context/AuthContext';
 import { toast } from 'sonner';
 
 const InventoryCreate = () => {
@@ -21,7 +23,12 @@ const InventoryCreate = () => {
     unit_cost: '',
     initial_count: '0',
     notes: '',
+    tracking_mode: 'bulk',
+    short_code: '',
+    store_id: '',
   });
+  const { user } = useAuth();
+  const canConfigureTracking = ['admin', 'director', 'hr'].includes(user?.role);
   const [newTypeName, setNewTypeName] = useState('');
   const [addingType, setAddingType] = useState(false);
   const [errors, setErrors] = useState({});
@@ -29,6 +36,12 @@ const InventoryCreate = () => {
   const { data: assetTypes = [], refetch: refetchTypes } = useQuery({
     queryKey: ['asset-types'],
     queryFn: assetTypeService.list,
+  });
+
+  const { data: stores = [] } = useQuery({
+    queryKey: ['stores'],
+    queryFn: () => storesService.list({ status_filter: 'active' }),
+    enabled: canConfigureTracking,
   });
 
   const createTypeMutation = useMutation({
@@ -60,6 +73,10 @@ const InventoryCreate = () => {
     if (!form.item_name.trim()) e.item_name = 'Required';
     if (form.unit_cost && isNaN(Number(form.unit_cost))) e.unit_cost = 'Must be a number';
     if (isNaN(Number(form.initial_count)) || Number(form.initial_count) < 0) e.initial_count = 'Must be 0 or more';
+    const code = form.short_code.trim().toUpperCase();
+    if (code && !/^[A-Z]{2,4}$/.test(code)) e.short_code = '2-4 letters (A-Z)';
+    if (form.tracking_mode === 'individual' && !code) e.short_code = 'Required for individually tracked items';
+    if (form.tracking_mode === 'individual' && Number(form.initial_count) !== 0) e.initial_count = 'Individually tracked items start at 0; register units afterwards';
     setErrors(e);
     return Object.keys(e).length === 0;
   };
@@ -74,6 +91,9 @@ const InventoryCreate = () => {
       unit_cost: form.unit_cost ? Number(form.unit_cost) : undefined,
       initial_count: Number(form.initial_count),
       notes: form.notes || undefined,
+      tracking_mode: form.tracking_mode === 'individual' ? 'individual' : undefined,
+      short_code: form.short_code.trim() ? form.short_code.trim().toUpperCase() : undefined,
+      store_id: form.store_id || undefined,
     });
   };
 
@@ -180,6 +200,50 @@ const InventoryCreate = () => {
                 {errors.initial_count && <p className="text-xs text-red-600 mt-1">{errors.initial_count}</p>}
               </div>
             </div>
+
+            {canConfigureTracking && (
+              <div className="grid grid-cols-2 gap-4 border-t pt-4">
+                <div>
+                  <label className="text-sm font-medium text-slate-700 block mb-1">Tracking</label>
+                  <Select value={form.tracking_mode} onValueChange={v => set('tracking_mode', v)}>
+                    <SelectTrigger><SelectValue /></SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="bulk">Bulk (counts)</SelectItem>
+                      <SelectItem value="individual">Individual (coded units, e.g. rifles)</SelectItem>
+                    </SelectContent>
+                  </Select>
+                </div>
+                <div>
+                  <label className="text-sm font-medium text-slate-700 block mb-1">
+                    Short code{form.tracking_mode === 'individual' ? ' *' : ''}
+                  </label>
+                  <Input
+                    value={form.short_code}
+                    onChange={e => set('short_code', e.target.value.toUpperCase())}
+                    maxLength={4}
+                    placeholder="e.g. RIF"
+                    className={errors.short_code ? 'border-red-500' : ''}
+                  />
+                  {errors.short_code && <p className="text-xs text-red-600 mt-1">{errors.short_code}</p>}
+                </div>
+                {stores.length > 1 && (
+                  <div className="col-span-2">
+                    <label className="text-sm font-medium text-slate-700 block mb-1">Store (default: the oldest store)</label>
+                    <Select value={form.store_id} onValueChange={v => set('store_id', v)}>
+                      <SelectTrigger><SelectValue placeholder="Default store" /></SelectTrigger>
+                      <SelectContent>
+                        {stores.map(s => <SelectItem key={s.id} value={s.id}>{s.store_name}</SelectItem>)}
+                      </SelectContent>
+                    </Select>
+                  </div>
+                )}
+                {form.tracking_mode === 'individual' && (
+                  <p className="col-span-2 text-xs text-slate-500">
+                    Each unit gets its own code like <span className="font-mono">{(form.short_code || 'RIF').toUpperCase()}-DSM-0001</span> when you register it from the item page.
+                  </p>
+                )}
+              </div>
+            )}
 
             {/* Notes */}
             <div>

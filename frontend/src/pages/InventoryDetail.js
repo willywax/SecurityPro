@@ -15,8 +15,10 @@ import inventoryService from '@/services/inventoryService';
 import issuanceService from '@/services/issuanceService';
 import siteService from '@/services/siteService';
 import { useAuth } from '../context/AuthContext';
+import ItemUnitsPanel from '../components/inventory/ItemUnitsPanel';
 import { toast } from 'sonner';
 
+const UNIT_WRITE_ROLES = ['admin', 'director', 'hr'];
 const TABS = ['transactions', 'active', 'returned', 'writeoffs'];
 
 const Modal = ({ title, children, onClose, wide = false }) => (
@@ -114,7 +116,10 @@ const InventoryDetail = () => {
     }
     if (type === 'writeoff') setForm({ quantity: '', reason: 'damaged', reason_details: '', write_off_date: new Date().toISOString().split('T')[0] });
     if (type === 'adjust') setForm({ quantity: '', direction: 'in', reason: '', notes: '' });
-    if (type === 'edit') setForm({ item_name: item.item_name, description: item.description || '', unit_cost: item.unit_cost ?? '', notes: item.notes || '' });
+    if (type === 'edit') setForm({
+      item_name: item.item_name, description: item.description || '', unit_cost: item.unit_cost ?? '', notes: item.notes || '',
+      short_code: item.short_code || '', tracking_mode: item.tracking_mode || 'bulk',
+    });
     setModal(type);
   };
 
@@ -181,13 +186,21 @@ const InventoryDetail = () => {
   const submitEdit = () => {
     const e = {};
     if (!form.item_name.trim()) e.item_name = 'Required';
+    const code = (form.short_code || '').trim().toUpperCase();
+    if (code && !/^[A-Z]{2,4}$/.test(code)) e.short_code = '2-4 letters (A-Z)';
+    if (form.tracking_mode === 'individual' && !code) e.short_code = 'Required for individually tracked items';
     if (Object.keys(e).length) { setErrors(e); return; }
-    updateMutation.mutate({
+    const payload = {
       item_name: form.item_name,
       description: form.description || undefined,
       unit_cost: form.unit_cost !== '' ? Number(form.unit_cost) : undefined,
       notes: form.notes || undefined,
-    });
+    };
+    if (canManageUnits) {   // only send what changed; the server enforces the switching rules
+      if (code !== (item.short_code || '')) payload.short_code = code || null;
+      if (form.tracking_mode !== (item.tracking_mode || 'bulk')) payload.tracking_mode = form.tracking_mode;
+    }
+    updateMutation.mutate(payload);
   };
 
   const activeIssuances = issuances.filter(i => i.status === 'active' || i.status === 'partially_returned');
@@ -198,6 +211,8 @@ const InventoryDetail = () => {
   if (!item) return <div className="py-12 text-center text-slate-500">Item not found</div>;
 
   const available = item.available_count ?? (item.current_count - item.issued_count);
+  const isIndividual = item.tracking_mode === 'individual';
+  const canManageUnits = UNIT_WRITE_ROLES.includes(user?.role);
 
   return (
     <div className="space-y-6">
@@ -209,18 +224,25 @@ const InventoryDetail = () => {
           </Button>
           <div>
             <h1 className="text-2xl font-bold tracking-tight text-slate-900">{item.item_name}</h1>
-            <p className="text-slate-500 text-sm">{item.asset_type_name}</p>
+            <p className="text-slate-500 text-sm">
+              {item.asset_type_name}
+              {isIndividual && <Badge className="ml-2 bg-violet-100 text-violet-700">Individually tracked · {item.short_code}</Badge>}
+            </p>
           </div>
         </div>
         <div className="flex gap-2 flex-wrap justify-end">
           {!isZoneManager && <Button variant="outline" size="sm" onClick={() => openModal('edit')}><Pencil className="w-4 h-4 mr-1" /> Edit</Button>}
-          {!isZoneManager && <Button size="sm" onClick={() => openModal('receive')} className="bg-emerald-600 hover:bg-emerald-700"><Plus className="w-4 h-4 mr-1" /> Receive</Button>}
-          {!isZoneManager && <Button size="sm" onClick={() => openModal('issue')} className="bg-blue-600 hover:bg-blue-700" disabled={available <= 0}><PackageCheck className="w-4 h-4 mr-1" /> Issue to Site</Button>}
-          {!isZoneManager && <Button size="sm" onClick={() => openModal('writeoff')} variant="destructive" disabled={available <= 0}><TrendingDown className="w-4 h-4 mr-1" /> Write Off</Button>}
-          {!isZoneManager && <Button size="sm" onClick={() => openModal('adjust')} variant="outline"><ArrowUpDown className="w-4 h-4 mr-1" /> Adjust</Button>}
+          {/* Count-based actions do not apply to individually tracked items (the API answers 409) */}
+          {!isZoneManager && !isIndividual && <Button size="sm" onClick={() => openModal('receive')} className="bg-emerald-600 hover:bg-emerald-700"><Plus className="w-4 h-4 mr-1" /> Receive</Button>}
+          {!isZoneManager && !isIndividual && <Button size="sm" onClick={() => openModal('issue')} className="bg-blue-600 hover:bg-blue-700" disabled={available <= 0}><PackageCheck className="w-4 h-4 mr-1" /> Issue to Site</Button>}
+          {!isZoneManager && !isIndividual && <Button size="sm" onClick={() => openModal('writeoff')} variant="destructive" disabled={available <= 0}><TrendingDown className="w-4 h-4 mr-1" /> Write Off</Button>}
+          {!isZoneManager && !isIndividual && <Button size="sm" onClick={() => openModal('adjust')} variant="outline"><ArrowUpDown className="w-4 h-4 mr-1" /> Adjust</Button>}
         </div>
       </div>
 
+      {isIndividual && <ItemUnitsPanel item={item} canWrite={canManageUnits} />}
+
+      {!isIndividual && (<>
       <p className="text-xs text-slate-500 -mt-2">
         To issue this item to a guard, open the guard's profile and use the Assets tab.
       </p>
@@ -388,6 +410,8 @@ const InventoryDetail = () => {
           </Table>
         </Card>
       )}
+
+      </>)}
 
       {/* Modals */}
       {modal === 'receive' && (
@@ -584,6 +608,28 @@ const InventoryDetail = () => {
               <label className="text-sm font-medium text-slate-700 block mb-1">Notes</label>
               <Input value={form.notes} onChange={e => set('notes', e.target.value)} />
             </div>
+            {canManageUnits && (
+              <div className="grid grid-cols-2 gap-3 border-t pt-3">
+                <div>
+                  <label className="text-sm font-medium text-slate-700 block mb-1">Tracking</label>
+                  <Select value={form.tracking_mode} onValueChange={v => set('tracking_mode', v)}>
+                    <SelectTrigger><SelectValue /></SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="bulk">Bulk (counts)</SelectItem>
+                      <SelectItem value="individual">Individual (coded units)</SelectItem>
+                    </SelectContent>
+                  </Select>
+                </div>
+                <div>
+                  <label className="text-sm font-medium text-slate-700 block mb-1">Short code</label>
+                  <Input value={form.short_code} onChange={e => set('short_code', e.target.value.toUpperCase())} maxLength={4} placeholder="e.g. RIF" className={errors.short_code ? 'border-red-500' : ''} />
+                  {errors.short_code && <p className="text-xs text-red-600 mt-1">{errors.short_code}</p>}
+                </div>
+                <p className="col-span-2 text-xs text-slate-500">
+                  Individual tracking needs zero stock and no issuance history. The short code and mode lock once units are registered.
+                </p>
+              </div>
+            )}
             <div className="flex gap-2 pt-2">
               <Button onClick={submitEdit} disabled={updateMutation.isPending} className="bg-[#0F172A] hover:bg-slate-800">
                 {updateMutation.isPending ? <Loader2 className="w-4 h-4 animate-spin mr-2" /> : <Save className="w-4 h-4 mr-2" />} Save

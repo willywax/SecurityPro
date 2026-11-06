@@ -14,6 +14,7 @@ import ClientDetail from './pages/ClientDetail';
 import SiteList from './pages/SiteList';
 import SiteDetail from './pages/SiteDetail';
 import StorePage from './pages/StorePage';
+import StoresPage from './pages/StoresPage';
 import InventoryList from './pages/InventoryList';
 import InventoryCreate from './pages/InventoryCreate';
 import InventoryDetail from './pages/InventoryDetail';
@@ -76,6 +77,7 @@ function App() {
             <Route path="/sites/new" element={<SiteDetail />} />
             <Route path="/sites/:id" element={<SiteDetail />} />
             <Route path="/store" element={<StorePage />} />
+            <Route path="/stores" element={<StoresPage />} />
             <Route path="/inventory" element={<InventoryList />} />
             <Route path="/inventory/new" element={<InventoryCreate />} />
             <Route path="/inventory/:id" element={<InventoryDetail />} />

@@ -115,7 +115,14 @@ const InventoryList = () => {
             <TableBody>
               {items.map(item => (
                 <TableRow key={item.id} className="cursor-pointer hover:bg-slate-50" onClick={() => navigate(`/inventory/${item.id}`)}>
-                  <TableCell className="font-medium text-slate-900">{item.item_name}</TableCell>
+                  <TableCell className="font-medium text-slate-900">
+                    {item.item_name}
+                    {item.tracking_mode === 'individual' && (
+                      <Badge className="ml-2 bg-violet-100 text-violet-700" title="Tracked unit by unit; counts here exclude units">
+                        Individual · {item.short_code}
+                      </Badge>
+                    )}
+                  </TableCell>
                   <TableCell className="text-slate-600">{item.asset_type_name || '—'}</TableCell>
                   <TableCell className="text-right">
                     <span className={item.available_count === 0 ? 'text-red-600 font-semibold' : 'text-emerald-700 font-semibold'}>
