@@ -74,11 +74,11 @@ const SiteDetail = () => {
 
   const clientSearchQuery = useQuery({
     queryKey: ['clients', 'search', clientSearch],
-    queryFn: () => clientService.getAll({ page: 1, page_size: 20, search: clientSearch }),
-    enabled: clientSearch.length >= 2,
+    queryFn: () => clientService.getAll({ page: 1, page_size: 100, search: clientSearch.trim() || undefined }),
+    enabled: clientComboOpen,
     staleTime: 30000,
   });
-  const searchedClients = clientSearch.length >= 2 ? (clientSearchQuery.data?.data || []) : [];
+  const searchedClients = clientSearchQuery.data?.data || [];
   const regionsQuery = useQuery({ queryKey: ['regions', 'site-form'], enabled: !isSiteManager, queryFn: () => regionService.getAll({ status_filter: 'active' }) });
   const regions = Array.isArray(regionsQuery.data) ? regionsQuery.data : regionsQuery.data?.data || [];
   const regionPlaceholder = regionsQuery.isLoading ? 'Loading regions...' : regionsQuery.isError ? 'Failed to load regions' : regions.length === 0 ? 'No active regions available' : 'Select region';
@@ -260,27 +260,26 @@ const SiteDetail = () => {
       <div className="space-y-2 md:col-span-2">
         <Label>Client</Label>
         <Popover open={clientComboOpen} onOpenChange={setClientComboOpen}>
-          <PopoverTrigger asChild>
-            <PermissionGate module="sites" action="edit"><Button
+          {/* Gate must wrap the trigger: asChild passes its click handler to the direct child. */}
+          <PermissionGate module="sites" action="edit"><PopoverTrigger asChild>
+            <Button
               type="button"
               variant="outline"
               className={cn('w-full justify-between font-normal', !formData.client_id && 'text-slate-500', errors.client_id ? 'border-red-500' : '')}
             >
               <span className="truncate">{formData.client_id ? selectedClientLabel || 'Selected' : 'Search clients...'}</span>
               <ChevronsUpDown className="ml-2 h-4 w-4 shrink-0 opacity-50" />
-            </Button></PermissionGate>
-          </PopoverTrigger>
+            </Button>
+          </PopoverTrigger></PermissionGate>
           <PopoverContent className="w-[--radix-popover-trigger-width] p-0" align="start">
             <Command>
               <CommandInput
-                placeholder="Type 2+ characters to search..."
+                placeholder="Search by name or code..."
                 value={clientSearch}
                 onValueChange={setClientSearch}
               />
               <CommandList>
-                {clientSearch.length < 2 ? (
-                  <CommandEmpty>Type at least 2 characters to search</CommandEmpty>
-                ) : clientSearchQuery.isLoading ? (
+                {clientSearchQuery.isLoading ? (
                   <CommandEmpty>Loading...</CommandEmpty>
                 ) : searchedClients.length === 0 ? (
                   <CommandEmpty>No clients found</CommandEmpty>

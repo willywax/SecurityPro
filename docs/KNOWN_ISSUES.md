@@ -1,5 +1,5 @@
 ---
-last_updated: 2026-11-06
+last_updated: 2026-12-04
 generated_by: codebase analysis
 status: auto-generated — keep in sync when making changes
 ---
@@ -223,3 +223,8 @@ unique `(log_id, employee_id)`.
 
 - **KI-61:** Stage B is **not click-tested** (admin/zone_manager browser navigation, label popups, localStorage persistence, and replacement-chain navigation). Production build and focused Node print tests pass; scoped lookup, labels, history and report APIs pass Docker-backed tests.
 - **KI-62:** **Real A4 print not verified**. Printer scaling, label alignment, text readability and browser pagination need a real calibration sheet. Use Print test sheet (SAMPLE codes), actual size/100%, A4, no browser headers/footers before printing stock labels. Scanning is cancelled; Phase 4 is not planned. Unit codes are typed by hand; QR generation and its dependency have been removed.
+
+### Site form client picker (2026-12-04)
+
+- **KI-63 (resolved 2026-12-04):** The client dropdown on the site form did not open for any role: `PermissionGate` sat between `PopoverTrigger asChild` and its button and dropped the click handler. The gate now wraps the trigger. Regression check: `frontend/src/pages/SiteDetail.test.mjs`.
+- **KI-64:** `GET /clients` only returns clients that already have a site in a zone manager's zones, so a zone manager cannot pick a brand-new client when creating its first site.

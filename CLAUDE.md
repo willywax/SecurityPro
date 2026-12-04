@@ -26,7 +26,7 @@ venv/Scripts/python.exe -m pytest tests/test_daily_logs_two_shift.py tests/test_
 venv/Scripts/python.exe -m uvicorn server:app --port 8000 --reload   # startup seeds the test DB (admin@securityops.com)
 cd ../frontend && npm run dev                              # Vite :5173, VITE_API_URL defaults to http://localhost:8000
 cd frontend && npm run build                               # frontend production build
-node --test src/utils/response.test.mjs src/utils/labelPrinting.test.mjs  # focused frontend checks
+node --test src/utils/response.test.mjs src/utils/labelPrinting.test.mjs src/pages/SiteDetail.test.mjs  # focused frontend checks
 docker compose -f docker-compose.test.yml down             # wipe the test DB
 ```
 - Only the 12 test files above run without a live server (`test_employee_status_history.py`, `test_site_manager_scope.py`, `test_asset_units_db.py`, `test_asset_units_issue_db.py` and `test_asset_unit_reports_db.py` need the Docker DB and skip otherwise; the three `test_asset_unit*_db.py` files commit rows for throwaway orgs and delete them themselves; `test_employee_asset_report.py` runs the report endpoint against SQLite stubs and needs `httpx`). Other `backend/tests/*.py` are live-server tests (`REACT_APP_BACKEND_URL`)

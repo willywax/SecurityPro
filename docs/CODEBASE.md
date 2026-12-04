@@ -1,5 +1,5 @@
 ---
-last_updated: 2026-11-06
+last_updated: 2026-12-04
 generated_by: codebase analysis
 status: auto-generated — keep in sync when making changes
 ---
@@ -250,7 +250,7 @@ Node runtime for builds: `node:18-slim`; production static server: `nginx:alpine
 (`try_files $uri /index.html`) and gzip.
 
 Scripts: `npm run dev` (vite), `npm run build`, `npm run preview`. There is no lint script or browser test runner. Focused Node checks:
-`node --test src/utils/response.test.mjs src/utils/labelPrinting.test.mjs`. Labels render plain text for manual unit-code entry, with no label-generation dependency.
+`node --test src/utils/response.test.mjs src/utils/labelPrinting.test.mjs src/pages/SiteDetail.test.mjs`. Labels render plain text for manual unit-code entry, with no label-generation dependency.
 
 ## Site manager extension (2026-11-03)
 `middleware/site_scope.py` mirrors the zone-scope helper; `middleware/permissions.py` adds an API dependency specifically for site-manager authorization, leaving existing role checks in place. Site-assignment routes are in `routers/users.py`; events use `models/event.py` and `routers/events.py`. The roles table now stores a seeded system site-manager policy; existing roles still use inline checks. Migration head: `d5b8e1f3a7c4`.

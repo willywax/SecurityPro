@@ -1,5 +1,5 @@
 ---
-last_updated: 2026-11-06
+last_updated: 2026-12-04
 generated_by: codebase analysis
 status: auto-generated — keep in sync when making changes
 ---
@@ -312,7 +312,7 @@ There is no `usePermission` hook; role checks are inline (`user?.role === 'zone_
 | `ClientList` | `/clients` | Paginated table (10/page), search, status filter | `GET /clients` | RQ + URL filters |
 | `ClientDetail` | `/clients/new`, `/clients/:id` | View/edit client; sites table with summary counts and "Add Site" (`/sites/new?client_id=`) | `GET /clients/:id`, `GET /clients/:id/sites`, `POST/PUT/DELETE /clients` | RQ + local form |
 | `SiteList` | `/sites` | Paginated table; filters search/client/status/zone→region | `GET /sites`, `GET /clients`, `GET /zones`, `GET /regions` | RQ + URL filters |
-| `SiteDetail` | `/sites/new`, `/sites/:id` | Site form (client combobox with server search ≥2 chars, region select), tabs: info, guards (assign/transfer/remove), daily-logs; deactivation request/approve/reject/reactivate banners & modals | `GET /sites/:id`, `GET /clients?search`, `GET /regions`, `GET /allocations/sites/:id/guards`, `GET /allocations/available-guards`, `GET /sites?page_size=200`, `GET /daily-logs/sites/:id`, site + allocation mutations | RQ + local |
+| `SiteDetail` | `/sites/new`, `/sites/:id` | Site form (client combobox listing up to 100 clients on open, with server search, region select), tabs: info, guards (assign/transfer/remove), daily-logs; deactivation request/approve/reject/reactivate banners & modals | `GET /sites/:id`, `GET /clients?search`, `GET /regions`, `GET /allocations/sites/:id/guards`, `GET /allocations/available-guards`, `GET /sites?page_size=200`, `GET /daily-logs/sites/:id`, site + allocation mutations | RQ + local |
 | `StorePage` | `/store` | Legacy: oldest store info + summary totals; edit form | `GET/PATCH /store` | RQ |
 | `StoresPage` | `/stores` | Stores table (region + code, tracked-unit count, status); add/edit form with region select (taken regions and a second central store are disabled). Write actions only for admin/director/hr; ZM sees only stores of their zones | `GET/POST /stores`, `PATCH /stores/:id`, `GET /regions` | RQ (`['stores']`) + local |
 | `InventoryList` | `/inventory` | Items table with counts/value; filter by type/status; "Add" hidden for ZM; "Individual · CODE" badge on individually tracked items (their numbers are derived from the units' statuses; store totals still exclude units, KI-49) | `GET /inventory`, `GET /asset-types` | RQ + URL filters |
