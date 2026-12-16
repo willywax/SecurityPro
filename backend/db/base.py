@@ -39,3 +39,4 @@ from models.daily_log import DailyLog, DailyLogAttendance, DailyLogIncident  # n
 
 from models.user_site_assignment import UserSiteAssignment  # noqa: F401
 from models.event import Event  # noqa: F401
+from models.leave import LeaveType, LeaveRequest, LeaveReliever  # noqa: F401

@@ -1,5 +1,5 @@
 ---
-last_updated: 2026-11-06
+last_updated: 2026-12-16
 generated_by: codebase analysis
 status: auto-generated — keep in sync when making changes
 ---
@@ -999,3 +999,42 @@ Allocation writes retain their existing `/api/allocations/sites/{id}/allocate`, 
 
 
 Resource aliases: POST `/api/sites/{site_id}/allocate`, POST `/api/employees/{employee_id}/transfer`, DELETE `/api/sites/{site_id}/allocations/{allocation_id}`. The delete alias resolves the allocation ID within the tenant/site, then uses the existing deallocation rules. Site managers receive 403 on all three aliases.
+
+### Guard leave (backend only, 2026-12-16)
+
+All paths below start with `/api`. Roles: `admin`, `director`, `hr` and `zone_manager` may read;
+zone managers are restricted to guards in their assigned zones on every request. Other roles are denied.
+Requests and cover are for active/rehired employees of type `guard` only.
+
+| Method/path | Behavior |
+|---|---|
+| GET /leave-types | All configured types, including inactive types |
+| POST /leave-types | Admin/director/HR create a type |
+| PUT /leave-types/{id} | Admin/director/HR replace type configuration; no hard deletion |
+| GET /leave-requests | Filters: employee_id, status, overdue_return; page/page_size (max 100). Envelope: leave_requests, total, page, page_size, total_pages |
+| POST /leave-requests | employee_id, leave_type_id, start_date, end_date, reason, document_url?; days calculated server-side |
+| GET /leave-requests/{id} | Request, audit fields, on_leave, overdue_return and contract-end warnings |
+| POST /leave-requests/{id}/approve | Admin/director/HR; body {decision_note?}; only pending; requester and linked employee cannot decide their own request |
+| POST /leave-requests/{id}/reject | Same permission/state checks as approve; body {decision_note?} |
+| POST /leave-requests/{id}/cancel | Admin/director/HR: pending or future approved; zone manager: own pending request only; body {decision_note?} |
+| POST /leave-requests/{id}/return | Admin/director/HR; body {actual_return_date}; approved to completed |
+| GET /leave-requests/{id}/relievers | Cover records, with their original date ranges |
+| POST /leave-requests/{id}/relievers | Scoped request roles; body {reliever_employee_id, site_id, start_date, end_date} |
+| DELETE /leave-requests/{id}/relievers/{id} | Remove pending or future cover; historical approved cover cannot be deleted |
+| GET /allocations/available-guards | Also accepts start_date/end_date; excludes overlapping leave, allocations and relief reservations; region_id selects the site's region |
+| GET /allocations/sites/{id}/duty-roster | on_date defaults to Tanzania today; excludes leave and includes effective relief cover; site managers may read only assigned sites |
+
+Type bodies: name, days_allowed?, cycle_months?, pay_rule (full/half/unpaid/tiered, default full),
+full_pay_days?, requires_document (default false), active (default true). Entitlement/pay fields are
+metadata only. Maternity and Compassionate start inactive with unconfigured days/cycles.
+
+`document_url` accepts an existing employee document's GCS object path belonging to this guard and
+organization, not a public/signed URL. Use the existing document upload and signed-URL endpoints.
+Sick leave requires a document at submission and approval.
+
+Employee list/detail/write responses add `on_leave`, `overdue_return`, and `display_status`.
+`display_status` is on_leave during approved leave covering today, otherwise employment_status.
+The stored employment_status is preserved; direct writes of on_leave are rejected. Existing legacy
+on_leave values are not silently migrated. Frontend adoption of these new fields is deferred.
+
+No balance endpoint, accrual, entitlement limit warning, or payroll adjustment is implemented.

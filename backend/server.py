@@ -133,7 +133,7 @@ app.mount("/uploads", StaticFiles(directory=str(uploads_dir)), name="uploads")
 
 # Create a router with the /api prefix
 from middleware.permissions import enforce_site_manager_permissions
-from routers import events
+from routers import events, leaves
 api_router = APIRouter(prefix="/api", dependencies=[Depends(enforce_site_manager_permissions)])
 api_router.include_router(events.router)
 api_router.include_router(users.site_assignments_router)
@@ -191,6 +191,7 @@ api_router.include_router(contracts.router)
 api_router.include_router(clients.router)
 api_router.include_router(sites.router)
 api_router.include_router(payrolls.router)
+api_router.include_router(leaves.router)
 api_router.include_router(invoices.router)
 api_router.include_router(zones.router)
 api_router.include_router(regions.router)

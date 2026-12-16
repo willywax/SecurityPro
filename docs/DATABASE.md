@@ -1,5 +1,5 @@
 ---
-last_updated: 2026-11-06
+last_updated: 2026-12-16
 generated_by: codebase analysis
 status: auto-generated — keep in sync when making changes
 ---
@@ -709,3 +709,31 @@ filtered total-count query and, for scoped roles, a zone-assignment lookup.
   migration: its queries use the existing `ix_asset_units_holder`, `ix_asset_units_status`, `ix_asset_units_item_status`, `ix_asset_units_org_id`
   and `ix_asset_units_store_id` indexes.
 - Verified on the Docker DB: upgrade, `downgrade -1`, upgrade; `alembic heads` = one head.
+
+### Guard leave schema — migration e6c9f2a4b8d1 (2026-12-16)
+
+Additive migration after d5b8e1f3a7c4; models in backend/models/leave.py, registered in db/base.py.
+All three tables inherit UUID id/org_id, created_at/updated_at and created_by. Every org_id and filtered
+foreign key is indexed. Strings are used for status and pay_rule; existing employment enums are unchanged.
+
+- leave_types: name (unique per org), nullable days_allowed/cycle_months/full_pay_days; pay_rule
+  full|half|unpaid|tiered (default full); requires_document (default false); active (default true).
+  Entitlement/pay fields are configuration only. Seeded per organization by migration and startup,
+  using ON CONFLICT DO NOTHING so HR changes are preserved.
+- leave_requests: employee_id and leave_type_id (RESTRICT); start_date, end_date, days, reason;
+  nullable document_url (existing employee-document object path); status pending|approved|rejected|
+  cancelled|completed (default pending); requested_by/decided_by (users, SET NULL), decided_at,
+  decision_note, actual_return_date. days initially includes both endpoints; early return reduces days
+  while original requested dates remain. Composite index (org_id, employee_id, start_date, end_date).
+- leave_relievers: leave_request_id (CASCADE), reliever_employee_id and site_id (RESTRICT), start_date,
+  end_date. Composite index (org_id, reliever_employee_id, start_date, end_date). Effective cover is derived
+  from parent status and actual_return_date; no scheduler or permanent allocation mutation.
+
+CHECK constraints validate date order, nonnegative days, configured cycle > 0, nonnegative allowance/
+full-pay days, and status/pay-rule choices. Tenant ownership and overlap rules are enforced in the API.
+No payroll schema or entitlement ledger is added. No historical employment statuses are rewritten.
+
+Rollout: apply migration before backend deployment. Verify upgrade/downgrade/upgrade on the disposable local
+PostgreSQL database. Production migration remains a release action. Rollback uses the previous backend with
+these additive tables retained (old code does not enforce leave); downgrade drops leave data and is for test
+verification only, not a production rollback strategy.

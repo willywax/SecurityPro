@@ -99,7 +99,9 @@ async def seed_database():
             from models.auth import Role
             from middleware.permissions import SITE_MANAGER_PERMISSIONS
             organizations = (await db.execute(select(Organization))).scalars().all()
+            from services.leave_service import seed_leave_types
             for tenant in organizations:
+                await seed_leave_types(db, tenant.id)
                 role = (await db.execute(select(Role).where(
                     Role.org_id == tenant.id, or_(Role.role_slug == "site_manager",
                         (Role.is_system.is_(True)) & (Role.name.in_(["site_manager", "Site Manager"]))),

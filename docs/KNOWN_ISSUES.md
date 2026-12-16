@@ -1,5 +1,5 @@
 ---
-last_updated: 2026-12-04
+last_updated: 2026-12-16
 generated_by: codebase analysis
 status: auto-generated — keep in sync when making changes
 ---
@@ -228,3 +228,11 @@ unique `(log_id, employee_id)`.
 
 - **KI-63 (resolved 2026-12-04):** The client dropdown on the site form did not open for any role: `PermissionGate` sat between `PopoverTrigger asChild` and its button and dropped the click handler. The gate now wraps the trigger. Regression check: `frontend/src/pages/SiteDetail.test.mjs`.
 - **KI-64:** `GET /clients` only returns clients that already have a site in a zone manager's zones, so a zone manager cannot pick a brand-new client when creating its first site.
+
+
+### Guard leave rollout (2026-12-16)
+
+- The backend now derives employee on_leave/overdue_return and display_status, with leave workflow and relief cover. Existing legacy employment_status=on_leave rows are not backfilled; HR must reconcile them against actual employment records. Direct new writes of that enum value are rejected.
+- Frontend leave screens/status display are deferred. Clients must use the new duty-roster endpoint for leave-aware attendance; submissions naming a guard on leave are rejected. Permanent allocation lists retain the guard.
+- Entitlement calculations, balance warnings and payroll integration are deliberately deferred. Existing payroll finalization/edit issues (KI-35) remain unchanged. See BUSINESS_RULES.md for the documented future requirements.
+- The fast leave suite uses in-memory SQLite; the separate small PostgreSQL test checks seed idempotence and concurrent overlap rejection.

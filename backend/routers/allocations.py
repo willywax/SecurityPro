@@ -14,6 +14,8 @@ from models.zone import Zone, Region, ZoneManager
 from models.allocation import EmployeeSiteAllocation, GuardTransfer
 from models.enums import AvailabilityStatus, UserRole, ACTIVE_EMPLOYMENT_STATUSES
 from utils.auth import get_token_data
+from services.leave_service import lock_schedule, ensure_free, require_guard, local_today, leave_overlap, cover_query
+from models.leave import LeaveReliever
 
 router = APIRouter(prefix="/allocations", tags=["Allocations"])
 
@@ -207,23 +209,62 @@ async def _build_transfer_response(
 
 # ============ ENDPOINTS ============
 
+
+@router.get("/sites/{site_id}/duty-roster", response_model=List[AvailableGuardResponse])
+async def get_duty_roster(site_id: UUID, on_date: Optional[date] = None,
+                         db: AsyncSession = Depends(get_db), token_data: dict = Depends(get_token_data)):
+    """Date-specific attendance roster, preserving the permanent allocation list."""
+    from routers.daily_logs import authorize_site
+    from services.leave_service import duty_roster_ids
+    org, user, role = UUID(token_data["org_id"]), UUID(token_data["sub"]), token_data.get("role", "")
+    if role not in {"admin", "director", "hr", "zone_manager", "site_manager"}:
+        raise HTTPException(403, "Not authorized to view duty rosters")
+    await authorize_site(db, site_id, org, user, role)
+    ids = await duty_roster_ids(db, org, site_id, on_date or local_today())
+    query = select(Employee).where(Employee.org_id == org, Employee.id.in_(ids))
+    if role == "site_manager":
+        query = query.where(Employee.employment_status.in_(ACTIVE_EMPLOYMENT_STATUSES))
+    return (await db.execute(query.order_by(Employee.first_name, Employee.id))).scalars().all()
+
 @router.get("/available-guards", response_model=List[AvailableGuardResponse])
 async def get_available_guards(
     zone_id: Optional[UUID] = None,
     region_id: Optional[UUID] = None,
     search: Optional[str] = None,
+    start_date: Optional[date] = None,
+    end_date: Optional[date] = None,
     db: AsyncSession = Depends(get_db),
     token_data: dict = Depends(get_token_data),
 ):
     """Guards that are currently available (not allocated to any site)."""
     org_id = UUID(token_data.get("org_id"))
 
+    from middleware.zone_scope import get_zone_ids_for_user
+    from models.enums import EmployeeType
+    role = token_data.get("role", "")
+    if role not in {"admin", "director", "hr", "zone_manager"}:
+        raise HTTPException(403, "Not authorized to view available guards")
+    start, end = start_date or local_today(), end_date or start_date or local_today()
+    if end < start:
+        raise HTTPException(400, "End date must be on or after start date")
+
     query = select(Employee).where(
         Employee.org_id == org_id,
         Employee.availability_status == AvailabilityStatus.AVAILABLE,
         # Former employees never appear in selectors.
         Employee.employment_status.in_(ACTIVE_EMPLOYMENT_STATUSES),
+        Employee.employee_type == EmployeeType.GUARD,
+        ~leave_overlap(org_id, Employee.id, start, end).exists(),
+        ~cover_query(org_id, start, end).where(LeaveReliever.reliever_employee_id == Employee.id).exists(),
+        ~select(EmployeeSiteAllocation.id).where(
+            EmployeeSiteAllocation.org_id == org_id, EmployeeSiteAllocation.employee_id == Employee.id,
+            EmployeeSiteAllocation.start_date <= end,
+            or_(EmployeeSiteAllocation.end_date.is_(None), EmployeeSiteAllocation.end_date >= start),
+        ).exists(),
     )
+    allowed = await get_zone_ids_for_user(UUID(token_data["sub"]), role, org_id, db)
+    if allowed is not None:
+        query = query.where(Employee.region_id.in_(select(Region.id).where(Region.org_id == org_id, Region.zone_id.in_(allowed))))
 
     if search:
         query = query.where(
@@ -285,6 +326,9 @@ async def allocate_guard(
     org_id = UUID(token_data.get("org_id"))
     user_id = UUID(token_data.get("sub"))
     role = token_data.get("role", "")
+    if role not in {"admin", "director", "hr", "zone_manager"}:
+        raise HTTPException(403, "Not authorized to allocate guards")
+    await lock_schedule(db, org_id)
 
     site = (await db.execute(select(Site).where(Site.id == site_id, Site.org_id == org_id))).scalar_one_or_none()
     if not site:
@@ -301,6 +345,8 @@ async def allocate_guard(
         raise HTTPException(status_code=404, detail="Employee not found")
     if employee.availability_status == AvailabilityStatus.ALLOCATED:
         raise HTTPException(status_code=400, detail="Guard is already allocated to a site")
+    require_guard(employee)
+    await ensure_free(db, org_id, employee.id, body.start_date, date.max)
 
     zone = await _resolve_zone_for_site(db, site)
 
@@ -336,16 +382,23 @@ async def transfer_guard(
     org_id = UUID(token_data.get("org_id"))
     user_id = UUID(token_data.get("sub"))
     role = token_data.get("role", "")
+    if role not in {"admin", "director", "hr", "zone_manager"}:
+        raise HTTPException(403, "Not authorized to transfer guards")
+    await lock_schedule(db, org_id)
 
     employee = (await db.execute(select(Employee).where(Employee.id == employee_id, Employee.org_id == org_id))).scalar_one_or_none()
     if not employee:
         raise HTTPException(status_code=404, detail="Employee not found")
     if employee.availability_status != AvailabilityStatus.ALLOCATED or not employee.current_site_id:
         raise HTTPException(status_code=400, detail="Guard is not currently allocated to any site")
+    require_guard(employee)
+    await ensure_free(db, org_id, employee.id, body.transfer_date, date.max)
 
     to_site = (await db.execute(select(Site).where(Site.id == body.to_site_id, Site.org_id == org_id))).scalar_one_or_none()
     if not to_site:
         raise HTTPException(status_code=404, detail="Destination site not found")
+    if to_site.status != "active":
+        raise HTTPException(400, "Destination site must be active")
 
     from_site_id = employee.current_site_id
     from_site = (await db.execute(select(Site).where(Site.id == from_site_id))).scalar_one_or_none()

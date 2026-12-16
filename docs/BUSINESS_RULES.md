@@ -1,5 +1,5 @@
 ---
-last_updated: 2026-11-06
+last_updated: 2026-12-16
 generated_by: codebase analysis
 status: auto-generated — keep in sync when making changes
 ---
@@ -65,7 +65,7 @@ File: `backend/routers/employees.py`
 - `employee_id` and `guard_no` are auto-assigned on create (every employee gets a guard number).
 - `date_joined` in the request is stored as `hire_date`; legacy quirk: if only `termination_date` is sent,
   it is treated as the hire date.
-- Updates (`PUT`) skip all validators; `employment_status` can be changed directly via update (bypassing
+- Updates (`PUT`) skip most validators; `employment_status` except `on_leave` can be changed directly via update (bypassing
   offboard/rehire logic). The frontend's `mapEmployeePayload` always sends `employment_status`.
 - Delete is a hard delete with ORM cascades (bank, referees, NOK, contracts, documents, history, payrolls,
   periods, zone-manager rows). It fails if the employee has allocation/transfer history.
@@ -365,8 +365,8 @@ Files: `backend/routers/auth.py`, `backend/routers/users.py`, `backend/utils/aut
                       ├── contract terminate / mutual_termination → terminated               │
                       └── contract auto-expiry → inactive                                    │
    rehired ── offboard (same mapping as active) ─────────────────────────────────────────────┘
-   on_leave: settable only via PUT /employees/{id}; no workflow.
-   Any status can also be set directly via PUT /employees/{id}.
+   on_leave: derived from approved leave; direct employment_status=on_leave writes are rejected.
+   Other employment statuses can still be set directly via PUT /employees/{id}.
 ```
 Offboard is allowed only from `active`/`rehired`; rehire only from resigned/terminated/absconded/inactive.
 
@@ -462,3 +462,48 @@ Created unread with `requires_action`; `is_read` flips on click / mark-all; `req
 - Sidebar contains My Sites, My Site Staff, Daily Logs and Events. Direct disallowed frontend routes redirect to My Sites. `PermissionGate` hides mutations; cached data is cleared on login/logout to prevent sharing a previous user's results.
 - Site assignments are checked on each API request. Existing JWT role-change expiry behavior remains as documented under authentication.
 
+### Guard leave workflow (2026-12-16)
+
+This backend-only workflow supersedes manual use of employment_status=on_leave.
+
+- Dates count consecutive calendar days inclusively. Today uses Africa/Dar_es_Salaam.
+- Pending/approved requests cannot overlap for a guard. Those requests also reserve the guard against
+  new allocation/transfer and overlapping relief cover. Existing permanent allocation remains intact.
+  Open-ended new allocations/transfers are checked from their start date through all future commitments.
+- Request/list/detail/cover permissions are org- and zone-scoped. Admin/director/HR decide requests;
+  neither the requesting user nor a user linked to the leave guard may approve/reject it.
+- Approval preserves employment status, contracts, employment periods, allocations and assets.
+  Employee responses derive on_leave, overdue_return and display_status. The employee remains in active counts.
+- Approved leave past end_date with no recorded return is overdue_return, not automatically completed.
+- actual_return_date is the first day back (excluded from days used). Returning on start_date uses zero days.
+  Return must be between start_date and today; late return does not extend approved days. Extension is a new request.
+- Approved leave that has started must be completed by recording return, not cancelled. Zone managers may
+  cancel only their own pending requests. HR/admin/director may cancel pending or future approved requests.
+- Relievers must be active guards, free over the entire cover interval, and in the active site's region.
+  Cover must be within leave dates, at the leave guard's allocated site. Pending cover reserves the reliever;
+  only approved/completed leave contributes to historical duty rosters. Approval revalidates cover.
+- Cover expires by its end_date or first return date, without a job or changes to permanent allocation.
+  Daily-log default rosters and validation use the log date; guards on leave cannot be marked attending.
+  Already stored attendance is not rewritten. Site-manager reads still exclude former employees.
+- Offboarding cancels pending/approved requests starting after last_working_date in the same transaction.
+  Offboarding a reliever removes future cover and truncates cover spanning departure. Existing past/current
+  leave requests remain historical records; no automatic extension or absence penalty is inferred.
+- Contract-end overrun is a warning, not a block. Sick documents must be existing same-guard, same-org documents.
+- Tenant schedule writes take an organization row lock to serialize request/reliever changes, allocation,
+  transfer, daily-log submission and offboarding. There is no database exclusion constraint; direct SQL bypasses it.
+
+#### Deferred: entitlement and payroll (documented only)
+
+Configuration seeds retain the requested policy: Annual 28 days/12 months/full pay; Sick 126 days/36 months,
+first 63 full pay then half, document required; Paternity 3 days/12 months/full; Emergency 30 days/12 months/unpaid.
+Maternity and Compassionate remain inactive with days/cycles to be configured by HR. These numbers do not
+limit requests or calculate balances in this release.
+
+Future entitlement work must define cycle anchors, rehire treatment, carryover and accrual before adding
+balances, approved reservations and over-balance warnings. Return-adjusted days are recorded now, but no
+entitlement engine or balance endpoint exists.
+
+Future payroll work should apply full/half/unpaid/tiered rules per leave day, prorated by calendar days in
+each payroll month; cumulative sick thresholds, policy snapshots, rounding and the salary components to
+prorate need explicit treatment. Finalized payroll must never be rewritten by leave changes. Payroll code
+and its existing behavior are unchanged in this release; existing finalized-edit weaknesses remain deferred.

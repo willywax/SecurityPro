@@ -159,6 +159,9 @@ class EmployeeResponse(BaseModel):
     job_title: Optional[str] = None
     employee_type: EmployeeType = EmployeeType.GUARD
     employment_status: EmploymentStatus
+    on_leave: bool = False
+    overdue_return: bool = False
+    display_status: Optional[str] = None
     hire_date: Optional[date] = None
     termination_date: Optional[date] = None
     notes: Optional[str] = None
@@ -687,12 +690,20 @@ async def build_employee_responses(
         sites_by_id = {site.id: site for site in sites_result.scalars().all()}
 
     responses = []
+    from services.leave_service import employee_leave_flags
+    leave_by_id = {}
+    for org_id in {employee.org_id for employee in employees}:
+        leave_by_id.update(await employee_leave_flags(db, org_id,
+            [employee.id for employee in employees if employee.org_id == org_id]))
     for employee in employees:
         responses.append(build_employee_response_from_maps(
             employee, regions_by_id, zones_by_id, sites_by_id,
             kit=(kit_by_employee_id or {}).get(employee.id),
             completion=(completion_by_employee_id or {}).get(employee.id),
         ))
+        flags = leave_by_id.get(employee.id, {"on_leave": False, "overdue_return": False})
+        responses[-1].update(flags)
+        responses[-1]["display_status"] = "on_leave" if flags["on_leave"] else status_value(employee.employment_status)
     return responses
 
 
@@ -1000,6 +1011,9 @@ async def create_employee(
 ):
     """Create a new employee"""
     from models.zone import Region
+
+    if employee.employment_status == EmploymentStatus.ON_LEAVE:
+        raise HTTPException(400, "On leave is derived from approved leave; use the leave workflow")
 
     org_id = UUID(token_data.get("org_id"))
     user_id = UUID(token_data.get("sub"))
@@ -1974,6 +1988,8 @@ async def update_employee(
 ):
     """Update an employee"""
     org_id = UUID(token_data.get("org_id"))
+    if employee_update.employment_status == EmploymentStatus.ON_LEAVE:
+        raise HTTPException(400, "On leave is derived from approved leave; use the leave workflow")
 
     result = await db.execute(
         select(Employee).where(Employee.id == employee_id, Employee.org_id == org_id)
@@ -2947,6 +2963,9 @@ async def offboard_employee(
     user_id = UUID(token_data.get("sub"))
     today = date.today()
 
+    from services.leave_service import lock_schedule, cancel_future_leave
+    await lock_schedule(db, org_id)
+
     result = await db.execute(
         select(Employee).where(Employee.id == employee_id, Employee.org_id == org_id)
     )
@@ -3116,6 +3135,7 @@ async def offboard_employee(
     units_outstanding = sum(1 for u in held_units if u.status == "issued")
 
     # ── Step 4: existing offboard steps ────────────────────────────────────
+    await cancel_future_leave(db, org_id, employee_id, body.last_working_date, user_id)
     if employee.current_period_id:
         period_result = await db.execute(
             select(EmploymentPeriod).where(EmploymentPeriod.id == employee.current_period_id)

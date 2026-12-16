@@ -46,7 +46,7 @@ async def enforce_site_manager_permissions(request: Request, credentials=Depends
     from models.enums import ACTIVE_EMPLOYMENT_STATUSES
     from models.site import Site
     if resource == "allocations":
-        if len(parts) != 4 or parts[1] != "sites" or parts[3] != "guards":
+        if len(parts) != 4 or parts[1] != "sites" or parts[3] not in {"guards", "duty-roster"}:
             raise HTTPException(403, "Not authorized for allocations")
         if parts[2] not in {str(x) for x in allowed}:
             raise HTTPException(403, "Not authorized for this site")

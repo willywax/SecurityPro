@@ -120,6 +120,15 @@ async def build_detail(log, db, message=None, site_manager=False):
             Employee.org_id == log.org_id, Employee.current_site_id == log.site_id,
             Employee.employment_status.in_(ACTIVE_EMPLOYMENT_STATUSES),
         ))).scalars().all())
+        from services.leave_service import cover_query
+        from models.leave import LeaveReliever, LeaveRequest
+        cover_ids = (await db.execute(cover_query(log.org_id, log.log_date, log.log_date).where(
+            LeaveReliever.site_id == log.site_id, LeaveRequest.status.in_(("approved", "completed")),
+        ))).scalars().all()
+        current_ids.update((await db.execute(select(Employee.id).where(
+            Employee.org_id == log.org_id, Employee.id.in_([c.reliever_employee_id for c in cover_ids]),
+            Employee.employment_status.in_(ACTIVE_EMPLOYMENT_STATUSES),
+        ))).scalars().all())
         rows = [row for row in rows if row.employee_id in current_ids]
     incidents = (await db.execute(select(DailyLogIncident).where(DailyLogIncident.log_id == log.id))).scalars().all()
     sites, zones, users = await maps_for(db, [log]); ms, es = summary(rows,"morning"), summary(rows,"evening")
@@ -144,20 +153,24 @@ async def check_log(site_id:UUID, log_date:date, db:AsyncSession=Depends(get_db)
 async def submit_log(body:DailyLogCreate, db:AsyncSession=Depends(get_db), token_data:dict=Depends(get_token_data)):
     org,user,role=UUID(token_data["org_id"]),UUID(token_data["sub"]),token_data.get("role","")
     _,zone=await authorize_site(db,body.site_id,org,user,role)
+    from services.leave_service import duty_roster_ids, lock_schedule
+    await lock_schedule(db, org)
     log=(await db.execute(select(DailyLog).where(DailyLog.org_id==org,DailyLog.site_id==body.site_id,DailyLog.log_date==body.log_date))).scalar_one_or_none(); existed=bool(log); now=datetime.now(timezone.utc)
     if not log:
         log=DailyLog(org_id=org,zone_id=zone,site_id=body.site_id,submitted_by=user,log_date=body.log_date,submission_time=now,overall_status=body.overall_status,notes=body.notes,created_by=user); db.add(log); await db.flush()
     log.overall_status,log.notes,log.submitted_by=body.overall_status,body.notes,user
     inputs=list(body.attendance)
+    roster_ids = await duty_roster_ids(db, org, body.site_id, body.log_date)
     if not inputs:
-        allocs=(await db.execute(select(EmployeeSiteAllocation).where(EmployeeSiteAllocation.site_id==body.site_id,EmployeeSiteAllocation.status=="active"))).scalars().all()
-        inputs=[AttendanceInput(employee_id=x.employee_id) for x in allocs]
+        inputs=[AttendanceInput(employee_id=employee_id) for employee_id in sorted(roster_ids)]
     ids={x.employee_id for x in inputs}; employees=(await db.execute(select(Employee).where(Employee.id.in_(ids),Employee.org_id==org))).scalars().all() if ids else []; emap={x.id:x for x in employees}
     old=(await db.execute(select(DailyLogAttendance).where(DailyLogAttendance.log_id==log.id))).scalars().all(); amap={x.employee_id:x for x in old}
     for item in inputs:
         emp=emap.get(item.employee_id)
         if not emp: raise HTTPException(400,f"Invalid employee {item.employee_id}")
-        if role == "site_manager" and (emp.current_site_id != body.site_id or emp.employment_status not in ACTIVE_EMPLOYMENT_STATUSES):
+        if item.employee_id not in roster_ids:
+            raise HTTPException(403 if role == "site_manager" else 400, "Attendance guard is on leave or not assigned to this site on the log date")
+        if role == "site_manager" and emp.employment_status not in ACTIVE_EMPLOYMENT_STATUSES:
             raise HTTPException(403, "Attendance must be for current staff at this site")
         rec=amap.get(item.employee_id)
         if not rec:

@@ -22,7 +22,7 @@ export DATABASE_URL="postgresql+asyncpg://test:test@localhost:5433/securitypro_t
 cd backend
 venv/Scripts/alembic.exe upgrade head                      # full chain builds from scratch on the test DB
 venv/Scripts/alembic.exe heads                             # must print exactly one head (currently d5b8e1f3a7c4)
-venv/Scripts/python.exe -m pytest tests/test_daily_logs_two_shift.py tests/test_daily_logs_list.py tests/test_issuance_filters.py tests/test_employee_status_history.py tests/test_site_manager_scope.py tests/test_asset_unit_rules.py tests/test_asset_unit_issue_rules.py tests/test_asset_units_db.py tests/test_asset_units_issue_db.py tests/test_asset_unit_reports.py tests/test_asset_unit_reports_db.py tests/test_employee_asset_report.py -q
+venv/Scripts/python.exe -m pytest tests/test_daily_logs_two_shift.py tests/test_leave.py tests/test_leave_db.py tests/test_daily_logs_list.py tests/test_issuance_filters.py tests/test_employee_status_history.py tests/test_site_manager_scope.py tests/test_asset_unit_rules.py tests/test_asset_unit_issue_rules.py tests/test_asset_units_db.py tests/test_asset_units_issue_db.py tests/test_asset_unit_reports.py tests/test_asset_unit_reports_db.py tests/test_employee_asset_report.py -q
 venv/Scripts/python.exe -m uvicorn server:app --port 8000 --reload   # startup seeds the test DB (admin@securityops.com)
 cd ../frontend && npm run dev                              # Vite :5173, VITE_API_URL defaults to http://localhost:8000
 cd frontend && npm run build                               # frontend production build
@@ -83,3 +83,5 @@ docker compose -f docker-compose.test.yml down             # wipe the test DB
 - Docs say "Unverified" where inferred. Where code and docs disagree, the code wins: fix the doc.
 
 Site-manager HTTP regression: `tests/test_site_manager_scope.py` requires the disposable Docker DB and httpx; fixtures and endpoint writes are rolled back. Latest Alembic head: `d5b8e1f3a7c4`. Site managers use `site_scope.py` plus an API permission dependency; full-access and zone-manager behavior remains inline.
+
+Fast leave-only checks (no server or database): install test dependencies `pytest httpx aiosqlite`, set `DATABASE_URL` to the localhost test URL and run `python -m pytest tests/test_leave.py -q`. Set `PYTEST_DISABLE_PLUGIN_AUTOLOAD=1` locally to avoid unrelated plugin startup cost.
