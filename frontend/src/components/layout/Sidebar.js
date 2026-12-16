@@ -29,6 +29,7 @@ import {
   ClipboardList,
   BarChart3,
   ShieldCheck,
+  CalendarDays,
 } from 'lucide-react';
 import { USER_MANAGEMENT_ROLES } from '@/constants/userRoles';
 
@@ -51,7 +52,6 @@ const zoneManagerAssetsSubNav = assetsSubNav.filter(
 // zoneManager: true = visible to zone managers
 const topNavigation = [
   { name: 'Dashboard', href: '/dashboard', icon: LayoutDashboard, allAccess: true, zoneManager: true },
-  { name: 'Employees', href: '/employees', icon: Users, allAccess: true, zoneManager: true },
   { name: 'Clients', href: '/clients', icon: Building2, allAccess: true, zoneManager: true },
   { name: 'Sites', href: '/sites', icon: MapPin, allAccess: true, zoneManager: true },
   { name: 'Zones', href: '/zones', icon: Globe, allAccess: true, zoneManager: false },
@@ -71,6 +71,9 @@ const Sidebar = ({ onClose }) => {
   const location = useLocation();
   const isAssetsActive = assetsSubNav.some(item => location.pathname.startsWith(item.href));
   const [assetsOpen, setAssetsOpen] = useState(isAssetsActive);
+  const isHrActive = location.pathname.startsWith('/employees') || location.pathname === '/leave';
+  const [hrOpen, setHrOpen] = useState(true);
+  const canUseLeave = ['admin', 'director', 'hr', 'zone_manager'].includes(user?.role);
   const canManageUsers = USER_MANAGEMENT_ROLES.has(user?.role);
   const isZoneManager = user?.role === 'zone_manager';
   const isSiteManager = siteManagerRole(user?.role);
@@ -89,7 +92,7 @@ const Sidebar = ({ onClose }) => {
 
   const navLinkClass = ({ isActive }) =>
     cn(
-      'flex items-center gap-3 px-3 py-2.5 rounded-lg text-sm font-medium transition-colors',
+      'flex min-h-11 items-center gap-3 px-3 py-2.5 rounded-lg text-sm font-medium transition-colors',
       isActive
         ? 'bg-slate-700/70 text-white'
         : 'text-slate-400 hover:bg-slate-700/50 hover:text-white'
@@ -126,7 +129,21 @@ const Sidebar = ({ onClose }) => {
 
       {/* Navigation */}
       <nav className="flex-1 px-3 py-4 space-y-1 overflow-y-auto">
-        {visibleTopNav.map((item) => (
+        {visibleTopNav.filter(item => item.href === '/dashboard').map(item => (
+          <NavLink key={item.name} to={item.href} onClick={onClose} className={navLinkClass} data-testid="nav-dashboard">
+            <item.icon className="w-5 h-5 flex-shrink-0" />{item.name}
+          </NavLink>
+        ))}
+        {!isSiteManager && <div>
+          <button type="button" aria-expanded={hrOpen} onClick={() => setHrOpen(value => !value)} className={cn('flex min-h-11 w-full items-center gap-3 rounded-lg px-3 py-2.5 text-sm font-medium transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-white', isHrActive ? 'bg-slate-700/70 text-white' : 'text-slate-400 hover:bg-slate-700/50 hover:text-white')}>
+            <Users className="h-5 w-5" /><span className="flex-1 text-left">HR</span><ChevronDown className={cn('h-4 w-4 transition-transform', hrOpen && 'rotate-180')} />
+          </button>
+          {hrOpen && <div className="ml-4 mt-1 space-y-0.5 border-l border-slate-700/50 pl-3">
+            <NavLink to="/employees" onClick={onClose} className={navLinkClass} data-testid="nav-employees"><Users className="h-4 w-4 shrink-0" /><span>Employees</span>{employeeCounts && <span className="ml-auto rounded-full bg-slate-700 px-2 py-0.5 text-xs text-slate-200" data-testid="nav-employees-badge">{employeeCounts.total_active}</span>}</NavLink>
+            {canUseLeave && <NavLink to="/leave" onClick={onClose} className={navLinkClass} data-testid="nav-leave"><CalendarDays className="h-4 w-4 shrink-0" />Leave</NavLink>}
+          </div>}
+        </div>}
+        {visibleTopNav.filter(item => item.href !== '/dashboard').map((item) => (
           <NavLink
             key={item.name}
             to={item.href}

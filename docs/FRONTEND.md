@@ -1,5 +1,5 @@
 ---
-last_updated: 2026-12-04
+last_updated: 2026-12-16
 generated_by: codebase analysis
 status: auto-generated — keep in sync when making changes
 ---
@@ -21,8 +21,8 @@ Build quirks (`frontend/vite.config.js`):
 Defined in `src/App.js` (React Router v7). All routes except `/login` and `/forgot-password` are
 nested under a layout route: `<ProtectedRoute><DashboardLayout /></ProtectedRoute>` (sidebar + header +
 `<Outlet/>`). `ProtectedRoute` only checks that an access token exists (shows a spinner while
-`AuthContext.loading`); **no route checks roles** — role restrictions are UI-level (sidebar/buttons) and
-backend-level.
+`AuthContext.loading`); role restrictions are generally UI-level (sidebar/buttons) and backend-level. `/leave` also
+redirects unsupported roles to the dashboard.
 
 | Path | Component | Notes |
 |---|---|---|
@@ -30,6 +30,7 @@ backend-level.
 | `/forgot-password` | `ForgotPassword` | public; backend endpoint is a placeholder |
 | `/dashboard` | `Dashboard` | renders `ZoneManagerDashboard` when `user.role === 'zone_manager'` |
 | `/employees` | `EmployeeList` | |
+| `/leave` | `LeavePage` | HR sidebar; admin/director/hr/zone_manager; requests, calendar and drawers |
 | `/employees/new` | `EmployeeCreate` | |
 | `/employees/:id` | `EmployeeDetail` | 9 tabs |
 | `/clients` | `ClientList` | |
@@ -411,3 +412,36 @@ There is no `usePermission` hook; role checks are inline (`user?.role === 'zone_
 - Unit/employee asset mutations refresh `asset-units`, `issuances`, `dashboard`, `store`, `stores` plus existing detail/inventory/employee keys.
 - Checks: `npm run build`; `node --test src/utils/labelPrinting.test.mjs src/utils/response.test.mjs`. Print checks cover calibration pagination, cap rejection before opening a window, escaping, complete codes, truncated names, size display and settings validation.
 - **Not click-tested** as admin or zone_manager. **Real A4 print not verified**. Phase 4 is not planned; unit codes are typed by hand.
+
+
+## Guard leave UI
+
+`pages/LeavePage.js` uses the existing Sheet, tabs, employee picker, React Query and URL-filter patterns.
+Shared UI is in `components/leave/`; date, filtering and permission helpers are in `utils/leave.js`.
+The page has request and calendar views, summary filters, request creation, decisions, relief cover and
+return confirmation. Calendar dates use Africa/Dar_es_Salaam; inclusive day arithmetic is timezone-safe.
+Payroll and entitlement UI are intentionally absent.
+
+Existing API limitations and frontend handling:
+- No summary/month/search/zone/site endpoint filters: all request pages are loaded before local counts,
+  filtering and month rendering. This is accurate for the fetched snapshot but can become expensive
+  for large organisations; server-side summaries/filtering would be a future backend improvement.
+- No enriched list or batch cover endpoint: employee/site/type lookups provide labels; cover is fetched
+  for visible rows. Site labels and filters explicitly mean **current site**, not a historical snapshot.
+- Timeline actor names and return recording user/time are unavailable to these roles. The UI shows the
+  current user's name when known and explicitly labels unavailable information; it does not invent it.
+- Request and cover creation are separate operations. A failed cover assignment retains the saved
+  request and retries only the cover write, preventing duplicate requests.
+- Documents use the existing employee document upload and signed-URL APIs.
+
+Fast checks (from `frontend/`):
+```sh
+node --test src/utils/leave.test.mjs src/utils/response.test.mjs src/utils/labelPrinting.test.mjs src/pages/SiteDetail.test.mjs
+npm run build
+```
+Browser checks require Python Playwright and Edge or installed Playwright Chromium. Run Vite with
+`npm run dev -- --host 127.0.0.1 --port 5179 --strictPort`, then `python tests/leave_browser.py`.
+The browser suite intercepts all API requests with synthetic fixtures and performs no live backend
+writes. It checks Zone Manager and HR at 375, 768 and 1440 pixels; screenshots and the report go to
+ignored `frontend/test-results/leave/`. These checks supplement, rather than replace, live integration
+validation against the documented API.

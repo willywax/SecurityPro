@@ -6,6 +6,7 @@ import Login from './pages/Login';
 import ForgotPassword from './pages/ForgotPassword';
 import Dashboard from './pages/Dashboard';
 import EventsPage from './pages/EventsPage';
+import LeavePage from './pages/LeavePage';
 import EmployeeList from './pages/EmployeeList';
 import EmployeeCreate from './pages/EmployeeCreate';
 import EmployeeDetail from './pages/EmployeeDetail';
@@ -70,6 +71,7 @@ function App() {
           >
             <Route path="/dashboard" element={<Dashboard />} />
             <Route path="/employees" element={<EmployeeList />} />
+            <Route path="/leave" element={<LeavePage />} />
             <Route path="/employees/new" element={<EmployeeCreate />} />
             <Route path="/employees/:id" element={<EmployeeDetail />} />
             <Route path="/clients" element={<ClientList />} />

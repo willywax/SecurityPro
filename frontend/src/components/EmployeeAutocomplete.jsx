@@ -34,6 +34,9 @@ const EmployeeAutocomplete = ({
   noneValue = 'none',
   noneLabel = 'No linked employee',
   testId,
+  id,
+  'aria-describedby': describedBy,
+  'aria-invalid': invalid,
 }) => {
   const [open, setOpen] = useState(false);
 
@@ -58,6 +61,9 @@ const EmployeeAutocomplete = ({
       <PopoverTrigger asChild>
         <Button
           type="button"
+          id={id}
+          aria-describedby={describedBy}
+          aria-invalid={invalid}
           variant="outline"
           role="combobox"
           aria-expanded={open}

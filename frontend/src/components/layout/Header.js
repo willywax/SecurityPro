@@ -64,7 +64,8 @@ const NotificationBell = () => {
       <Button
         variant="ghost"
         size="icon"
-        className="relative"
+        className="relative min-h-11 min-w-11"
+        aria-label="Notifications"
         onClick={() => setOpen((v) => !v)}
         data-testid="btn-notifications"
       >
@@ -140,7 +141,8 @@ const Header = ({ onMenuClick, title }) => {
         <Button
           variant="ghost"
           size="icon"
-          className="lg:hidden"
+          className="min-h-11 min-w-11 lg:hidden"
+          aria-label="Open navigation"
           onClick={onMenuClick}
           data-testid="btn-mobile-menu"
         >
