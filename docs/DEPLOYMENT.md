@@ -194,3 +194,14 @@ every env var on the service, KI-40), run migrations yourself first, and build f
   ```
   Each call processes due campaigns for ~20 s and returns `{due, processed}`. Without it, scheduled campaigns only go out when someone
   calls `POST /api/sms/campaigns/{id}/process`.
+
+## Verified release — 2026-12-17 (Africa/Nairobi)
+
+- Deployed source commit `2978b58` to both Cloud Run services in `elitagroup`, `us-central1`, using clean source archives and preserving runtime configuration.
+- GitHub Actions could not start jobs because the account was locked due to billing; deployment secrets also remained absent. Used the documented direct GCP fallback.
+- Cloud Build succeeded: backend `0b54a99a-4ee0-4cad-a3a2-9ba08e2c12a6`, frontend `d254f9c2-7ccf-440e-88b6-14cd8ef0b013`. Images use tag `2978b58`.
+- Verified private PostgreSQL backup before migrations: `gs://elitagroup-securitypro-backups/releases/20261217-2978b58/pre-release.dump` (5,086,791 bytes; archive inspected with `pg_restore --list`).
+- Applied guard leave and SMS migrations from `d5b8e1f3a7c4` to `e7a2c4f6b8d0`; production confirmed at head. An initial connection failure occurred before migration execution; retry succeeded.
+- Revisions: `securitypro-backend-r2978b58-1217`, `securitypro-frontend-r2978b58-1217`. Candidate and live smoke checks passed; both promoted to 100% traffic.
+- Rollback revisions: backend `securitypro-backend-r2eadbeb-1106`, frontend `securitypro-frontend-r6c65a0a-1204`.
+- Validation: full migration chain and latest downgrade/re-upgrade passed on disposable PostgreSQL 17; 214 backend tests passed and 1 skipped across the initial run and targeted rerun after installing the missing local `aiosqlite` test dependency; 23 frontend tests passed. Live OpenAPI includes leave and SMS routes. Authenticated user workflows and live SMS delivery were not exercised.

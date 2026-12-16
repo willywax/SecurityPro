@@ -1,5 +1,5 @@
 ---
-last_updated: 2026-12-16
+last_updated: 2026-12-17
 generated_by: codebase analysis
 status: auto-generated — keep in sync when making changes
 ---
@@ -668,10 +668,10 @@ chronological — follow `down_revision`.
 | 22 | `289a5091ff2e` | `add_employee_type` | — | Adds required guard/staff enum, guard default, index, and job-title backfill. Verified applied on 2026-11-03. |
 | 23 | `a7c1e9d3b5f2` | `add_employee_status_history` | 2026-11-03 | Creates `employee_status_history` (+3 indexes) and back-fills one "Initial record (backfill)" row per employee (idempotent). **Verified upgrade → downgrade -1 → upgrade on the Docker DB.** |
 | 24 | `b8d2f0a4c6e1` | `add_user_site_assignments` | 2026-11-03 | Adds `SITE_MANAGER` to `user_role`, `roles.role_slug`, and `user_site_assignments`. Verified upgrade → downgrade -1 → upgrade on the Docker DB. Production verified at this head on 2026-11-04. |
-| 25 | `c9e1a3b5d7f2` | `individual_asset_units` | 2026-11-05 | Individual asset tracking Phase 1 (expand-only): `regions.region_code`, `stores.region_id`, `inventory_items.short_code` + `tracking_mode` (default `bulk`), tables `asset_units`, `asset_unit_counters`, `asset_unit_events`, with the partial unique indexes and CHECKs described above. Verified upgrade → downgrade -1 → upgrade on the Docker DB. Not yet applied to Neon. |
-| 26 | `d5b8e1f3a7c4` | `asset_unit_issue_return` | 2026-11-06 | Individual asset tracking Phase 2 (expand-only, all nullable): `asset_units.issue_date`, `asset_unit_events.event_date/condition/cross_region`, index `ix_asset_units_item_status`. Verified upgrade → downgrade -1 → upgrade on the Docker DB. Not yet applied to Neon. |
-| 27 | `e6c9f2a4b8d1` | `guard_leave` | 2026-12-16 | Guard leave: `leave_types`, `leave_requests`, `leave_relievers` (see the section below). Not yet applied to Neon. |
-| 28 | `e7a2c4f6b8d0` | `sms_campaigns` | 2026-12-16 | Bulk SMS (expand-only): tables `sms_campaigns`, `sms_messages` (see below). **Current head; verified upgrade → downgrade -1 → upgrade on the Docker DB. Not yet applied to Neon.** |
+| 25 | `c9e1a3b5d7f2` | `individual_asset_units` | 2026-11-05 | Individual asset tracking Phase 1 (expand-only): `regions.region_code`, `stores.region_id`, `inventory_items.short_code` + `tracking_mode` (default `bulk`), tables `asset_units`, `asset_unit_counters`, `asset_unit_events`, with the partial unique indexes and CHECKs described above. Verified upgrade → downgrade -1 → upgrade on the Docker DB. Verified applied to production Neon on 2026-12-17. |
+| 26 | `d5b8e1f3a7c4` | `asset_unit_issue_return` | 2026-11-06 | Individual asset tracking Phase 2 (expand-only, all nullable): `asset_units.issue_date`, `asset_unit_events.event_date/condition/cross_region`, index `ix_asset_units_item_status`. Verified upgrade → downgrade -1 → upgrade on the Docker DB. Verified applied to production Neon on 2026-12-17. |
+| 27 | `e6c9f2a4b8d1` | `guard_leave` | 2026-12-16 | Guard leave: `leave_types`, `leave_requests`, `leave_relievers` (see the section below). Verified applied to production Neon on 2026-12-17. |
+| 28 | `e7a2c4f6b8d0` | `sms_campaigns` | 2026-12-16 | Bulk SMS (expand-only): tables `sms_campaigns`, `sms_messages` (see below). **Current head; verified upgrade → downgrade -1 → upgrade on the Docker DB. Verified applied to production Neon on 2026-12-17.** |
 
 Chain: `fc6820b147d4 → a1b2c3d4e5f6 → b9f3b1c2d4e5 → c1d2e3f4a5b6 → d2e3f4a5b6c7 → e4f5a6b7c8d9 →
 e3f4a5b6c7d8 → f1a2b3c4d5e6 → a2b3c4d5e6f7 → b3c4d5e6f7a8 → c4d5e6f7a8b9 → d5e6f7a8b9c0 →
