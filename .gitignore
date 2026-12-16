@@ -90,6 +90,8 @@ cicd-key.json
 # Environment files
 *.env
 *.env.*
+# Placeholder-only template (no real values) is tracked on purpose.
+!backend/.env.example
 
 # Claude Code local-only files
 CLAUDE.local.md

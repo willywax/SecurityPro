@@ -132,6 +132,10 @@ code are defence in depth if that allowlist ever grows.
 | Write-off register | ✅ | ✅ | ✅ | ✅ | none |
 | Notifications (own only) | ✅ | ✅ | ✅ | ✅ | filtered by `user_id = sub` |
 | Files: signed URL | ✅ | ✅ | ✅ | ✅ (org-checked, not zone-scoped) | path must belong to org |
+| SMS: preview / create campaign | ✅ | ✅ | ✅ | 🔒 (employees in ZM zones only; client ids / manual numbers → 403) | `routers/sms.py` `_auth` + `get_zone_ids_for_user` |
+| SMS: list / detail / cancel / process campaigns | ✅ | ✅ | ✅ | 🔒 (own campaigns only) | `routers/sms.py` `_get_campaign` |
+| SMS: provider balance | ✅ | ✅ | ✅ | ❌ | `FULL_ROLES` |
+| SMS: `POST /sms/dispatch` (Cloud Scheduler) | — | — | — | — | shared token `SMS_DISPATCH_TOKEN`, no JWT |
 
 Frontend nav visibility (`components/layout/Sidebar.js`): zone managers see Dashboard, Employees,
 Clients, Sites, Allocations, Daily Logs, Reports, and Assets → Stores (read-only) + Inventory + Issuances only. They do not
@@ -1038,3 +1042,29 @@ The stored employment_status is preserved; direct writes of on_leave are rejecte
 on_leave values are not silently migrated. Frontend adoption of these new fields is deferred.
 
 No balance endpoint, accrual, entitlement limit warning, or payroll adjustment is implemented.
+
+### Bulk SMS (backend only, Part 1, 2026-12-16)
+
+Base: `/api/sms` · Files: `backend/routers/sms.py`, `services/beem.py`, `utils/sms.py`, `utils/sms_dispatch.py`.
+Roles: `admin`, `director`, `hr` any recipient; `zone_manager` only active employees whose region is in their zones and only
+their own campaigns; every other role 403 (`site_manager` is also stopped by the middleware; permission key `sms` = no access).
+Phones and rendered texts are resolved on the server; the client never sends them. See BUSINESS_RULES.md "Bulk SMS".
+
+Recipient body (preview and create): `recipients: {employee_ids?: [uuid], employee_filter?: {employee_type?: guard|staff, zone_id?,
+region_id?, site_id?, unallocated?: bool}, client_ids?: [uuid], manual_numbers?: [string]}` (each list ≤ 5000). `message`: 1–2000
+chars, placeholders `{first_name}` `{guard_no}` `{site_name}` `{zone_name}`. Empty/blank message → 422.
+
+| Method/path | Behavior |
+|---|---|
+| GET /sms/settings | Any SMS role. `{dry_run, configured, max_recipients, confirm_above: 50, max_segments: 5}` (no secrets) |
+| POST /sms/preview | Body `{message, recipients}`. Writes nothing. Returns `{dry_run, valid_count, invalid_count, duplicate_count, no_phone_count, out_of_zone_count, not_found_count, is_unicode, max_segments, total_segments, over_segment_limit_count, placeholders_used, distinct_texts, requires_confirm, max_recipients, over_recipient_limit, samples: [{name, recipient_type, text}] (≤3), issues: [{reason: invalid|no_phone|duplicate|not_found, recipient_type, recipient_id, name, phone (as stored; normalised for duplicates), duplicate_of}] (≤5000), issues_truncated}`. Out-of-zone employees are counted only, never listed |
+| POST /sms/campaigns | Body `{message, recipients, name?, scheduled_at?, confirm?}` → 201 campaign (below) + `preview` counts + `dry_run`. 400: no valid recipients, more than `SMS_MAX_RECIPIENTS`, any message over 5 parts, more than 50 recipients without `confirm=true`, `scheduled_at` not at least 1 minute ahead. 503 when live sending is not configured (nothing is written). Without `scheduled_at` the campaign is sent inside this request (≈20 s budget); what remains stays `sending`. A naive `scheduled_at` is read as Africa/Dar_es_Salaam. |
+| GET /sms/campaigns | Params `status`, `search` (name/message), `date_from`, `date_to` (created_at), `page`, `page_size` (≤100, default 25). Envelope `{campaigns, total, page, page_size, total_pages}`, newest first |
+| GET /sms/campaigns/{id} | Params `status` (message status), `page`, `page_size` (≤500, default 100). `{campaign, messages: [{id, recipient_type, recipient_id, name, phone, rendered_text, segments, status, provider_message_id, error, sent_at}], total, page, page_size, total_pages}`. 404 for other orgs and for a ZM's non-own campaign |
+| POST /sms/campaigns/{id}/cancel | Only `queued`/`draft` with no message attempted yet → `cancelled` (messages stay `pending`, never sent). Otherwise 409 |
+| POST /sms/campaigns/{id}/process | Continue sending (≈20 s budget). 409 if scheduled in the future; 503 if not configured |
+| GET /sms/balance | Admin/director/hr. `{credit_balance, dry_run}` (`credit_balance` null in dry-run). 502 provider error, 503 not configured |
+| POST /sms/dispatch | No JWT. Header `X-Dispatch-Token` must equal `SMS_DISPATCH_TOKEN` (401 otherwise; 503 if the variable is unset). Processes due campaigns of every org (scheduled_at ≤ now or send-now leftovers), oldest first, up to 50 per call within ≈20 s. Returns `{due, processed: [{id, status}]}` |
+
+Campaign object: `{id, name, message, status, recipient_count, segments, scheduled_at, sent_at, created_at, created_by, cancelled_at,
+provider_invalid_count, status_counts: {pending, sent, failed, delivered}}`.

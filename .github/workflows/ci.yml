@@ -59,6 +59,9 @@ jobs:
           tests/test_asset_unit_reports.py
           tests/test_asset_unit_reports_db.py
           tests/test_employee_asset_report.py
+          tests/test_sms_rules.py
+          tests/test_beem_client.py
+          tests/test_sms_db.py
 
   frontend:
     runs-on: ubuntu-latest
@@ -73,5 +76,5 @@ jobs:
           cache: npm
           cache-dependency-path: frontend/package-lock.json
       - run: npm ci --legacy-peer-deps
-      - run: node --test src/utils/response.test.mjs src/utils/labelPrinting.test.mjs src/pages/SiteDetail.test.mjs
+      - run: node --test src/utils/response.test.mjs src/utils/labelPrinting.test.mjs src/pages/SiteDetail.test.mjs src/utils/sms.test.mjs
       - run: npm run build

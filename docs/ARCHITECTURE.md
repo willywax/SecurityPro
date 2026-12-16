@@ -1,5 +1,5 @@
 ---
-last_updated: 2026-11-03
+last_updated: 2026-12-16
 status: curated overview; verified against code on 2026-11-03 unless marked Unverified
 ---
 
@@ -45,7 +45,7 @@ FastAPI (backend/server.py, Cloud Run, 1 uvicorn worker)
   offboard (closes period, ends contract + allocation, handles assets) → rehire. Rules: [DOMAIN.md](DOMAIN.md).
 - **Files**: upload → GCS path stored → signed URL generated per response (60 min) or `MEDIA_CDN_BASE_URL`.
 - **Background work**: none. Contract expiry runs only at process start and via `POST /api/contracts/run-expiry-check` (KI-36).
-- **Integrations**: GCS only. No email/SMS/payment providers (forgot-password is a placeholder).
+- **Integrations**: GCS; Beem Africa SMS (bulk SMS, backend only since 2026-12-16, dry-run by default: `services/beem.py`). No email/payment providers (forgot-password is a placeholder).
 
 ## Where to extend (and the seams that exist)
 
@@ -55,7 +55,7 @@ FastAPI (backend/server.py, Cloud Run, 1 uvicorn worker)
   (`require_roles(...)`) used by routers; not built yet. Roadmap: [ROADMAP.md](ROADMAP.md).
 - Business logic is in routers; extract to `services/` only when a rule is needed by two routers (e.g. `build_kit_summary` in
   `guard_kit.py` is already shared with `employees.py`).
-- Scheduling: nothing exists. A Cloud Scheduler hitting a protected endpoint is the lowest-friction option (Unverified idea).
+- Scheduling: nothing exists yet. The SMS module exposes the first token-protected endpoint for it (`POST /api/sms/dispatch`, KI-66); Cloud Scheduler is not set up.
 
 ## Unverified
 - Cloud Run configuration beyond what the deploy scripts set; Neon plan/backup settings; any monitoring/alerting.

@@ -30,6 +30,7 @@ import {
   BarChart3,
   ShieldCheck,
   CalendarDays,
+  MessageSquare,
 } from 'lucide-react';
 import { USER_MANAGEMENT_ROLES } from '@/constants/userRoles';
 
@@ -59,6 +60,7 @@ const topNavigation = [
   { name: 'Allocations', href: '/allocations', icon: ArrowRightLeft, allAccess: true, zoneManager: true },
   { name: 'Daily Logs', href: '/daily-logs', icon: ClipboardList, allAccess: true, zoneManager: true },
   { name: 'Reports', href: '/reports/employees', icon: BarChart3, allAccess: true, zoneManager: true },
+  { name: 'SMS', href: '/sms', icon: MessageSquare, allAccess: true, zoneManager: true },
 ];
 
 const bottomNavigation = [

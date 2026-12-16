@@ -507,3 +507,37 @@ Future payroll work should apply full/half/unpaid/tiered rules per leave day, pr
 each payroll month; cumulative sick thresholds, policy snapshots, rounding and the salary components to
 prorate need explicit treatment. Finalized payroll must never be rewritten by leave changes. Payroll code
 and its existing behavior are unchanged in this release; existing finalized-edit weaknesses remain deferred.
+
+### Bulk SMS (Part 1, backend, 2026-12-16)
+
+Provider: Beem Africa (`services/beem.py`). Configuration only from environment variables (DEPLOYMENT.md); keys are never
+stored or logged, and SMS logs contain no phone numbers. **Dry-run is on unless `SMS_DRY_RUN=false`**: rows are recorded as sent with a
+`dryrun-…` id and nothing reaches Beem.
+
+- **Who:** `admin`, `director`, `hr` ("general manager" maps here) may message any employee, client or manual number.
+  `zone_manager` may message only active employees whose region belongs to one of their zones; out-of-zone employees are
+  dropped and counted (`out_of_zone_count`, never named in the preview's `issues` list); client ids or manual numbers → 403; they see only campaigns they created.
+  `site_manager` and every other role → 403. Provider balance: admin/director/hr only.
+- **Recipients:** employees by id or filter (employee_type, zone, region, current site, unallocated = availability `available`),
+  always only `active`/`rehired`; clients only `active`; manual numbers. Unknown/inactive/other-org ids count as `not_found`.
+  Employee phone = `phone_1`, else `phone_2` (first that normalises); client likewise. Phones are never accepted from the client.
+- **Phone numbers:** normalised to `255` + 9 digits starting 6 or 7. Accepted input: `0712…`, `+255712…`, `255712…`, `712…`
+  (spaces, dashes, dots, brackets ignored). Anything else is `invalid`; no number at all is `no_phone`.
+- **Duplicates:** one message per phone; the first source wins in the order employees → clients → manual.
+- **Placeholders:** `{first_name}` `{guard_no}` `{site_name}` (current site) `{zone_name}` (region's zone), blank when unknown.
+  Clients: `{first_name}` = first word of contact person, else the client name; other placeholders blank. Manual: all blank.
+  Other `{…}` text is sent as typed. Identical rendered texts are sent in one provider request (≤1000 numbers each).
+- **Segments:** GSM-7 160 chars in one part, 153 per part when longer (`^{}\[~]|€` count as 2); any non-GSM character makes
+  the whole message Unicode: 70 / 67 (emoji count as 2). Flagged as `is_unicode` in the preview.
+- **Limits (create):** message required (blank → 422), ≤2000 chars, every rendered message ≤5 parts; at least one valid
+  recipient; ≤ `SMS_MAX_RECIPIENTS` (default 1000) valid recipients; more than 50 needs `confirm=true`.
+- **Statuses.** Campaign: `queued` → `sending` → `sent` (all sent) | `partial` (some failed) | `failed` (none sent); `queued` →
+  `cancelled` only before any message was attempted. Message: `pending` → `sent` | `failed` (`delivered` reserved for Part 3).
+- **Sending (no work after a response):** messages are claimed in chunks of 1000 by committing `attempted_at` (row lock,
+  SKIP LOCKED) before the provider call, then marked from the batch outcome. A claimed message is never sent again; one still
+  `pending` 10 minutes after its claim becomes `failed` ("outcome unknown"). Send-now campaigns are processed inside the
+  create request (≈20 s budget); leftovers and due scheduled campaigns continue via `POST /sms/campaigns/{id}/process` or the
+  Cloud Scheduler call to `POST /sms/dispatch`. Scheduled times are stored in UTC; a time without offset means Tanzania time.
+- **Provider retries:** only connection failures before the request was sent and HTTP 502/503/504 (2 retries with backoff).
+  Never 4xx, never a read timeout (Beem may have accepted it), never a 200 with an error code.
+- Out of scope in Part 1: frontend (Part 2), delivery reports/webhook and templates (Part 3).

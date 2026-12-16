@@ -43,6 +43,7 @@ from routers import allocations
 from routers import daily_logs
 from routers import reports
 from routers import notifications
+from routers import sms
 
 
 async def run_contract_expiry_check():
@@ -209,6 +210,7 @@ api_router.include_router(allocations.router)
 api_router.include_router(daily_logs.router)
 api_router.include_router(reports.router)
 api_router.include_router(notifications.router)
+api_router.include_router(sms.router)
 
 # Include the router in the main app
 app.include_router(api_router)

@@ -571,6 +571,26 @@ Columns: `user_id` FK→users.id (CASCADE) indexed; `type: String NOT NULL`
 Indexes: `ix_notifications_user_id`, `ix_notifications_org_id`.
 Notes: not imported in `db/base.py` (Alembic autogenerate would not see it).
 
+### sms_campaigns
+File: `backend/models/sms.py`. One bulk SMS send (Beem). Migration `e7a2c4f6b8d0`.
+Columns (plus base id/org_id/created_at/updated_at/created_by): `name: String NOT NULL`; `message: Text NOT NULL` (template,
+placeholders unrendered); `status: String NOT NULL default 'queued'` (draft | queued | sending | sent | partial | failed | cancelled;
+`draft` is reserved, Part 1 never creates it); `recipient_count: Integer NOT NULL default 0`; `segments: Integer NOT NULL default 0`
+(total SMS parts across all messages); `scheduled_at: timestamptz NULL` (NULL = send now); `sent_at: timestamptz NULL` (processing
+finished); `provider_invalid_count: Integer NOT NULL default 0` (sum of Beem `invalid` counts, which Beem does not attribute to numbers);
+`cancelled_at: timestamptz NULL`; `cancelled_by: UUID NULL` FK→users.id (SET NULL).
+Indexes: `ix_sms_campaigns_org_id`, `ix_sms_campaigns_org_created` (org_id, created_at DESC).
+
+### sms_messages
+File: `backend/models/sms.py`. One recipient of a campaign.
+Columns: `campaign_id` FK→sms_campaigns.id (CASCADE); `recipient_type: String NOT NULL` (employee | client | manual);
+`recipient_id: UUID NULL` (employees.id / clients.id, no FK; NULL for manual); `name: String NULL` (snapshot); `phone: String NOT NULL`
+(normalised `255XXXXXXXXX`); `rendered_text: Text NOT NULL`; `segments: Integer NOT NULL default 1`; `status: String NOT NULL default
+'pending'` (pending | sent | failed | delivered; `delivered` is reserved for delivery reports, Part 3); `provider_message_id: String NULL`
+(Beem `request_id`, shared by every row of one provider request); `error: Text NULL`; `attempted_at: timestamptz NULL` (set and
+committed before the provider call; a row with it set is never sent again); `sent_at: timestamptz NULL`.
+Indexes: `ix_sms_messages_org_id`, `ix_sms_messages_campaign_status` (campaign_id, status; also serves campaign_id lookups).
+
 ### daily_logs
 File: `backend/models/daily_log.py`
 Columns:
@@ -649,11 +669,13 @@ chronological — follow `down_revision`.
 | 23 | `a7c1e9d3b5f2` | `add_employee_status_history` | 2026-11-03 | Creates `employee_status_history` (+3 indexes) and back-fills one "Initial record (backfill)" row per employee (idempotent). **Verified upgrade → downgrade -1 → upgrade on the Docker DB.** |
 | 24 | `b8d2f0a4c6e1` | `add_user_site_assignments` | 2026-11-03 | Adds `SITE_MANAGER` to `user_role`, `roles.role_slug`, and `user_site_assignments`. Verified upgrade → downgrade -1 → upgrade on the Docker DB. Production verified at this head on 2026-11-04. |
 | 25 | `c9e1a3b5d7f2` | `individual_asset_units` | 2026-11-05 | Individual asset tracking Phase 1 (expand-only): `regions.region_code`, `stores.region_id`, `inventory_items.short_code` + `tracking_mode` (default `bulk`), tables `asset_units`, `asset_unit_counters`, `asset_unit_events`, with the partial unique indexes and CHECKs described above. Verified upgrade → downgrade -1 → upgrade on the Docker DB. Not yet applied to Neon. |
-| 26 | `d5b8e1f3a7c4` | `asset_unit_issue_return` | 2026-11-06 | Individual asset tracking Phase 2 (expand-only, all nullable): `asset_units.issue_date`, `asset_unit_events.event_date/condition/cross_region`, index `ix_asset_units_item_status`. **Current head; verified upgrade → downgrade -1 → upgrade on the Docker DB. Not yet applied to Neon.** |
+| 26 | `d5b8e1f3a7c4` | `asset_unit_issue_return` | 2026-11-06 | Individual asset tracking Phase 2 (expand-only, all nullable): `asset_units.issue_date`, `asset_unit_events.event_date/condition/cross_region`, index `ix_asset_units_item_status`. Verified upgrade → downgrade -1 → upgrade on the Docker DB. Not yet applied to Neon. |
+| 27 | `e6c9f2a4b8d1` | `guard_leave` | 2026-12-16 | Guard leave: `leave_types`, `leave_requests`, `leave_relievers` (see the section below). Not yet applied to Neon. |
+| 28 | `e7a2c4f6b8d0` | `sms_campaigns` | 2026-12-16 | Bulk SMS (expand-only): tables `sms_campaigns`, `sms_messages` (see below). **Current head; verified upgrade → downgrade -1 → upgrade on the Docker DB. Not yet applied to Neon.** |
 
 Chain: `fc6820b147d4 → a1b2c3d4e5f6 → b9f3b1c2d4e5 → c1d2e3f4a5b6 → d2e3f4a5b6c7 → e4f5a6b7c8d9 →
 e3f4a5b6c7d8 → f1a2b3c4d5e6 → a2b3c4d5e6f7 → b3c4d5e6f7a8 → c4d5e6f7a8b9 → d5e6f7a8b9c0 →
-f2a3b4c5d6e7 → g3b4c5d6e7f8 → h4c5d6e7f8a9 → i5d6e7f8a9b0 → j6e7f8a9b0c1 → k7f8a9b0c1d2 → fd2e9b24cce8 → a83b2f6d901c → b94c3a7e102d → 289a5091ff2e → a7c1e9d3b5f2 → b8d2f0a4c6e1 → c9e1a3b5d7f2 → d5b8e1f3a7c4`.
+f2a3b4c5d6e7 → g3b4c5d6e7f8 → h4c5d6e7f8a9 → i5d6e7f8a9b0 → j6e7f8a9b0c1 → k7f8a9b0c1d2 → fd2e9b24cce8 → a83b2f6d901c → b94c3a7e102d → 289a5091ff2e → a7c1e9d3b5f2 → b8d2f0a4c6e1 → c9e1a3b5d7f2 → d5b8e1f3a7c4 → e6c9f2a4b8d1 → e7a2c4f6b8d0`.
 
 Migration-writing conventions observed in this repo:
 - Hand-written (not autogenerated) migrations with explicit revision ids.
@@ -737,3 +759,12 @@ Rollout: apply migration before backend deployment. Verify upgrade/downgrade/upg
 PostgreSQL database. Production migration remains a release action. Rollback uses the previous backend with
 these additive tables retained (old code does not enforce leave); downgrade drops leave data and is for test
 verification only, not a production rollback strategy.
+
+### Bulk SMS schema — migration e7a2c4f6b8d0 (2026-12-16)
+
+- Two new tables only (`sms_campaigns`, `sms_messages`); no existing table, enum or row is touched, so the previous image works on
+  this schema (rollback = old image). Statuses are plain strings, no native enums.
+- Queue semantics live in `attempted_at`: claimed rows are committed before the provider call and never re-sent; claimed rows still
+  `pending` after 10 minutes become `failed` (outcome unknown). See BUSINESS_RULES.md "Bulk SMS".
+- Downgrade drops both tables (test verification only, not a production rollback strategy).
+- Verified on the Docker DB: full chain from scratch, upgrade, `downgrade -1`, upgrade; `alembic heads` = one head (`e7a2c4f6b8d0`).

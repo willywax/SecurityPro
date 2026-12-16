@@ -9,7 +9,7 @@ from middleware.site_scope import get_site_ids_for_user
 SITE_MANAGER_PERMISSIONS = {
     **{key: {"view": True, "create": False, "edit": False, "delete": False}
        for key in ("hr", "clients", "sites", "assets")},
-    **{key: {"view": False} for key in ("payroll", "invoices", "payments", "settings")},
+    **{key: {"view": False} for key in ("payroll", "invoices", "payments", "settings", "sms")},
     "daily_logs": {"view": True, "create": True},
     "events": {"view": True, "create": True},
     "allocations": {"view": False, "create": False},

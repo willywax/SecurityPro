@@ -24,3 +24,7 @@ export const USER_MANAGEMENT_ROLES = new Set(['admin', 'director']);
 // Issue / return: zone managers too (their own zones). Abscond, recover and offboard-with-units: admin/director/hr only.
 export const UNIT_ISSUE_ROLES = new Set(['admin', 'director', 'hr', 'zone_manager']);
 export const UNIT_ABSCOND_ROLES = new Set(['admin', 'director', 'hr']);
+
+// Bulk SMS. Zone managers may message employees of their zones only; the provider balance is admin/director/hr.
+export const SMS_ROLES = new Set(['admin', 'director', 'hr', 'zone_manager']);
+export const SMS_BALANCE_ROLES = new Set(['admin', 'director', 'hr']);

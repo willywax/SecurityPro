@@ -42,6 +42,10 @@ import SubmitDailyLogPage from './pages/SubmitDailyLogPage';
 import DailyLogDetailPage from './pages/DailyLogDetailPage';
 import EmployeeReportPage from './pages/EmployeeReportPage';
 import EmployeeReportResultsPage from './pages/EmployeeReportResultsPage';
+import SmsList from './pages/SmsList';
+import SmsCompose from './pages/SmsCompose';
+import SmsDetail from './pages/SmsDetail';
+import { SmsGate } from './components/sms/SmsBits';
 import { Toaster } from './components/ui/sonner';
 
 // Placeholder pages for navigation items
@@ -112,6 +116,9 @@ function App() {
             <Route path="/daily-logs/:id" element={<DailyLogDetailPage />} />
             <Route path="/reports/employees" element={<EmployeeReportPage />} />
             <Route path="/reports/employees/results" element={<EmployeeReportResultsPage />} />
+            <Route path="/sms" element={<SmsGate><SmsList /></SmsGate>} />
+            <Route path="/sms/new" element={<SmsGate><SmsCompose /></SmsGate>} />
+            <Route path="/sms/:id" element={<SmsGate><SmsDetail /></SmsGate>} />
             <Route path="/settings" element={<PlaceholderPage title="Settings" />} />
           </Route>
 

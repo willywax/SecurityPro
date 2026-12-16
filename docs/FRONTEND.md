@@ -69,6 +69,9 @@ redirects unsupported roles to the dashboard.
 | `/daily-logs/:id` | `DailyLogDetailPage` | |
 | `/reports/employees` | `EmployeeReportPage` | `?contractExpiry=7|30` prefills filter |
 | `/reports/employees/results` | `EmployeeReportResultsPage` | reads filters from `location.state` |
+| `/sms` | `SmsList` | `SmsGate`: admin/director/hr/zone_manager only (others → `/dashboard`; site managers already redirected by `ProtectedRoute`) |
+| `/sms/new` | `SmsCompose` | `SmsGate` |
+| `/sms/:id` | `SmsDetail` | `SmsGate` |
 | `/settings` | inline `PlaceholderPage` | "will be implemented in the next phase" |
 | `/` | `<Navigate to="/dashboard">` | |
 | `*` | `<Navigate to="/dashboard">` | |
@@ -125,6 +128,9 @@ Query key conventions (not centralized — keys are inline arrays):
   'employment-history' | 'documents' | 'employment-periods' | 'status-history' | 'allocation-history' | 'transfer-history' |
   'completion' | 'assets' | 'assets-overview' | 'issued-assets']`, `['site', id, 'guards' | 'daily-logs']`.
 - Invalidation is by prefix, e.g. `invalidateQueries({ queryKey: ['employees'] })`.
+- SMS: everything under `['sms', ...]`: `['sms','settings']`, `['sms','balance']`, `['sms','campaigns',{...}]`,
+  `['sms','campaign',id,{page,failedOnly}]`, `['sms','preview',body]` (staleTime 0), `['sms','employee-picker',{...}]`,
+  `['sms','client-picker',search]`. Every SMS mutation invalidates `['sms']`.
 
 ### URL state — `useFilterState`
 List-page filters and page number live in the URL query string (see Key Hooks). Pages define a
@@ -340,6 +346,9 @@ There is no `usePermission` hook; role checks are inline (`user?.role === 'zone_
 | `DailyLogDetailPage` | `/daily-logs/:id` | Morning/evening shift cards with attendance tables and summaries, incidents, "Complete <missing> Shift" | `GET /daily-logs/:id` | RQ |
 | `EmployeeReportPage` | `/reports/employees` | Filter builder (zones/regions/sites/clients/statuses/contract expiry/disciplinary/assets) + field-group toggles + preview; navigates to results with state | `GET /zones`, `/regions`, `/sites`, `/clients`, `POST /reports/employees` (preview) | RQ + local |
 | `EmployeeReportResultsPage` | `/reports/employees/results` | Full report table, Export CSV (client-side Blob), Print (`window.print()`); redirects back if no state | `POST /reports/employees` | RQ (staleTime 0) |
+| `SmsList` | `/sms` | Campaign history: search, status, created from/to, page in the URL; status badges, recipients/sent/failed counts; balance chip (admin/director/hr); test-mode banner; polls every 10 s while a listed campaign is queued/sending | `GET /sms/campaigns`, `GET /sms/settings`, `GET /sms/balance` | RQ + URL filters |
+| `SmsCompose` | `/sms/new` | 1 Recipients tabs (Employees: type/zone/region/site/unallocated filters, searchable checkbox list with load-more, "select all matching" = send the filter; Clients: searchable; Manual: paste numbers) · 2 Message (placeholder buttons, live characters/parts/Unicode warning) · 3 Now/Schedule (`datetime-local`, browser time zone shown) · 4 Review = debounced `POST /sms/preview` (counts, left-out list + CSV, first 3 rendered messages); confirm dialog with the recipient count; sends `confirm=true`. Zone managers: Employees tab only, region list limited to their zones, note shown | `GET /sms/settings`, `POST /sms/preview`, `POST /sms/campaigns`, `GET /employees`, `GET /allocations/sites/:id/guards` (site filter), `GET /clients`, `GET /zones`, `GET /regions`, `GET /sites` | RQ + local |
+| `SmsDetail` | `/sms/:id` | Summary stats, message, recipient table (server-paged, "Failed only" switch in the URL), CSV export of all/failed messages, Cancel (queued, nothing attempted; confirm dialog), Continue sending (`/process`); polls every 10 s while in progress | `GET /sms/campaigns/:id`, `POST /sms/campaigns/:id/cancel`, `POST /sms/campaigns/:id/process` | RQ + URL filters |
 | `AssetList` / `AssetDetail` | — (unrouted) | Legacy per-asset module | `/assets` (unregistered) | dead |
 
 ## Services Index
@@ -371,6 +380,7 @@ There is no `usePermission` hook; role checks are inline (`user?.role === 'zone_
 | `userService.js` | CRUD `/users` (factory), `GET/POST /users/:id/zones` |
 | `writeOffService.js` | `GET /write-offs` |
 | `zoneService.js` | `GET /zones?status_filter`, `GET/PUT/DELETE /zones/:id`, `POST /zones`, `POST /zones/:id/managers`, `DELETE /zones/:id/managers/:managerId` |
+| `smsService.js` | `GET /sms/settings`, `GET /sms/balance`, `POST /sms/preview`, `POST /sms/campaigns`, `GET /sms/campaigns`, `GET /sms/campaigns/:id` (+ `allMessages` pages 500 at a time for CSV), `POST /sms/campaigns/:id/cancel`, `POST /sms/campaigns/:id/process` |
 
 ## Utils & Constants
 
@@ -381,8 +391,9 @@ There is no `usePermission` hook; role checks are inline (`user?.role === 'zone_
 | `utils/fileSize.js` | `formatFileSize(bytes)` → "512 B" / "24.5 KB" / "2.3 MB" |
 | `utils/jwt.js` | `decodeJwt(token)` — base64url payload decode, no verification |
 | `utils/response.js` | `unwrapListResponse(response, key)`, `unwrapSingleResponse(response)` |
+| `utils/sms.js` | Pure, no imports (tested by `utils/sms.test.mjs`): `normalizePhone` (mirrors backend), `parseManualNumbers`, `countSegments` / `nonGsmCharacters` (GSM-7 160/153, Unicode 70/67), `renderTemplate`, `insertPlaceholder`, `buildRecipients` / `hasAnyRecipient`, `toCsv` (quotes + formula guard) / `downloadCsv`, `localInputToIso`, `describeTimeZone`, `minScheduleInput`, `isInProgress`, status style maps |
 | `lib/utils.js` | `cn(...classes)` = `twMerge(clsx(...))` |
-| `constants/userRoles.js` | `USER_ROLE_OPTIONS` (admin, director, hr, zone_manager), `USER_ROLE_LABELS` (incl. legacy), `USER_MANAGEMENT_ROLES = Set(['admin','director'])` |
+| `constants/userRoles.js` | `USER_ROLE_OPTIONS` (admin, director, hr, zone_manager), `USER_ROLE_LABELS` (incl. legacy), `USER_MANAGEMENT_ROLES = Set(['admin','director'])`, `SMS_ROLES` (admin, director, hr, zone_manager), `SMS_BALANCE_ROLES` (admin, director, hr) |
 | `constants/contactOptions.js` | `RELATIONSHIP_OPTIONS` (14), `ID_TYPE_OPTIONS` (5) — must match backend enums |
 
 ## Site-manager additions (2026-11-03)
@@ -445,3 +456,25 @@ The browser suite intercepts all API requests with synthetic fixtures and perfor
 writes. It checks Zone Manager and HR at 375, 768 and 1440 pixels; screenshots and the report go to
 ignored `frontend/test-results/leave/`. These checks supplement, rather than replace, live integration
 validation against the documented API.
+
+## Bulk SMS UI (Part 2, 2026-12-16)
+
+Files: `pages/SmsList.js`, `pages/SmsCompose.js`, `pages/SmsDetail.js`, `components/sms/SmsBits.jsx` (`SmsGate`, `TestModeBanner`,
+status badges, `BalanceChip`, `useSmsSettings`, `formatDateTime`), `components/common/BackButton.jsx` (new shared back arrow: previous
+in-app page, else the `to` fallback), `services/smsService.js`, `utils/sms.js`. Sidebar: **SMS** (`MessageSquare`) for full-access roles
+and zone managers; site managers have their own menu without it. No new dependencies.
+
+- The server is the authority for phones, rendering, counts and limits. The compose page never sends phones or rendered text; the
+  live samples and the review both come from `POST /sms/preview`, debounced 600 ms. "Send…" stays disabled until the review matches
+  the current inputs and nothing blocks (no valid recipients, over `max_recipients`, a message over `max_segments`, bad schedule).
+- "Select all matching" sends `employee_filter` (type, zone, region, site, unallocated); the employee search box is **not** part of it.
+  The checkbox list shows at most 500 rows (load more in steps of 100). With a site chosen the list comes from the site's current
+  guards (`/employees` cannot filter by site), and the type/zone/region filters do not narrow that list (they still apply to
+  "select all matching").
+- Test mode: `TestModeBanner` shows when `GET /sms/settings` (or the preview) reports `dry_run`; the detail page also shows it for
+  campaigns whose rows carry `dryrun-…` references.
+- Schedule: `<input type="datetime-local">` in the browser's time zone, label from `Intl` (e.g. `Africa/Dar_es_Salaam (UTC+03:00)`),
+  sent as an ISO instant. Scheduled sends need the server scheduler (KI-66).
+- CSV: left-out recipients (compose) and all/failed messages (detail) are built in the browser with a UTF-8 BOM; cells starting with
+  `= + - @` are prefixed with `'`.
+- Not click-tested in a browser (KI-71). Fast checks: `node --test src/utils/sms.test.mjs`, `npm run build`.

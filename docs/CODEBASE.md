@@ -1,5 +1,5 @@
 ---
-last_updated: 2026-12-04
+last_updated: 2026-12-16
 generated_by: codebase analysis
 status: auto-generated — keep in sync when making changes
 ---
@@ -161,7 +161,7 @@ frontend/src 136 files (89 excluding the 47 shadcn `components/ui` files).
 
 ## Environment Variables
 
-There is **no `backend/.env.example`** in the repository (README refers to one that does not exist).
+`backend/.env.example` (added 2026-12-16) lists the variable names with placeholder values only.
 The list below is derived from every `os.getenv` / `os.environ` / `import.meta.env` read in the code.
 Backend loads `backend/.env` via `python-dotenv` (`server.py`, `db/session.py`, `alembic/env.py`, `seed.py`).
 
@@ -178,6 +178,10 @@ Backend loads `backend/.env` via `python-dotenv` (`server.py`, `db/session.py`, 
 | `CDN_BASE_URL` | `services/storage_service.py` | unset | Fallback alias for `MEDIA_CDN_BASE_URL`. |
 | `PORT` | `backend/Dockerfile` CMD | `8080` | Uvicorn port inside the container (Cloud Run injects it). |
 | `GCS_PROJECT_ID` | *nowhere in code* | — | Listed in `DEPLOYMENT_GUIDE.md` and deploy scripts but never read. |
+| `BEEM_API_KEY`, `BEEM_SECRET_KEY`, `BEEM_SENDER_ID` | `services/beem.py` | unset | Beem SMS credentials (HTTP Basic) and sender ID. Required only when `SMS_DRY_RUN=false`; never logged or stored. |
+| `SMS_DRY_RUN` | `services/beem.py` | `true` | Anything but exactly `false` (case-insensitive) = dry-run: no provider call, fake `dryrun-…` ids. |
+| `SMS_MAX_RECIPIENTS` | `services/beem.py`, `routers/sms.py` | `1000` | Most valid recipients per campaign; also caps the provider batch size (Beem max 1000). |
+| `SMS_DISPATCH_TOKEN` | `routers/sms.py` | unset | Shared secret for `POST /api/sms/dispatch` (Cloud Scheduler). Unset = 503. |
 
 ### Frontend
 

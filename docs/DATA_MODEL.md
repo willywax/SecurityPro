@@ -1,5 +1,5 @@
 ---
-last_updated: 2026-11-06
+last_updated: 2026-12-16
 status: curated; invariants taken from docs/BUSINESS_RULES.md and code, not DB constraints unless stated
 ---
 
@@ -46,6 +46,10 @@ Per-table columns, enum storage and the migration list are in [DATABASE.md](DATA
       Issue locks rows `FOR UPDATE ORDER BY id`: of two concurrent issues of one unit exactly one wins.
 12. **Stores**: at most one store per region (DB) and at most one central store with no region (API only). Store zone = `regions.zone_id`;
     a regionless store is outside every zone, so zone managers never see it.
+13. **SMS** (`sms_campaigns`, `sms_messages`): a message row with `attempted_at` set is never sent again (claim committed before the
+    provider call, `FOR UPDATE SKIP LOCKED`); `phone` is always normalised `255XXXXXXXXX` and resolved server-side; a campaign leaves
+    `queued` for `cancelled` only while no message is attempted; final statuses (`sent`/`partial`/`failed`/`cancelled`) never change.
+    Zone managers' campaigns contain only employees of their zones. See BUSINESS_RULES.md "Bulk SMS".
 
 ## Migration rules (production = Neon, migrated by the human at release; deploy scripts do NOT run migrations)
 - Never edit a committed migration (hook-enforced). Single linear chain; `alembic heads` must show one head.

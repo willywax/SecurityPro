@@ -1,5 +1,5 @@
 ---
-last_updated: 2026-11-04
+last_updated: 2026-12-16
 status: direct GCP release verified 2026-11-04; GitHub pipeline still unconfigured/unverified. "Unverified" marks inference.
 ---
 
@@ -141,6 +141,10 @@ every env var on the service, KI-40), run migrations yourself first, and build f
 - Backend (set **on the Cloud Run service**, preserved by the pipeline): `DATABASE_URL`, `JWT_SECRET_KEY`, `CORS_ORIGINS`,
   `GCS_BUCKET_NAME`, `GOOGLE_APPLICATION_CREDENTIALS` (Cloud Run secret `gcs-key`), `MEDIA_CDN_BASE_URL` (optional;
   `CDN_BASE_URL` also read), `PORT` (Cloud Run), `GCS_PROJECT_ID`.
+- Bulk SMS (set on the Cloud Run service; never in the repo, DB or logs; template in `backend/.env.example`):
+  `BEEM_API_KEY`, `BEEM_SECRET_KEY`, `BEEM_SENDER_ID` (registered, active Beem sender ID, ≤11 chars),
+  `SMS_DRY_RUN` (**dry-run unless exactly `false`**: leaving it unset sends nothing), `SMS_MAX_RECIPIENTS` (default 1000),
+  `SMS_DISPATCH_TOKEN` (long random secret for Cloud Scheduler; unset = `POST /api/sms/dispatch` answers 503).
 - Frontend (build-time): `VITE_API_URL` (the pipeline passes the live backend URL).
 - Tests: `REACT_APP_BACKEND_URL`, `DAILY_LOGS_DB_TEST`.
 - GitHub: secrets `GCP_WORKLOAD_IDENTITY_PROVIDER`, `GCP_DEPLOY_SERVICE_ACCOUNT` (repository) and `DATABASE_URL`
@@ -170,3 +174,23 @@ every env var on the service, KI-40), run migrations yourself first, and build f
 - Production was already at Alembic head `b8d2f0a4c6e1`; no migration was executed during this release.
 - Pre-release PostgreSQL 17 custom-format backup streamed directly to private GCS: `gs://elitagroup-securitypro-backups/releases/20261104-20c94f6/pre-release.dump` (3,560,946 bytes). Uniform bucket access and public access prevention enabled. `pg_restore --list` verified the archive; no local dump or secret file was written.
 - Validation: backend regression suite 24 passed / 1 skipped; two frontend response-envelope tests passed; cloud frontend/backend builds passed. Local browser exercised admin site assignment, site-manager navigation, staff/site read-only controls, log/event creation and restricted route redirect without JS errors or API failures. Production checks verified health, new OpenAPI routes and role, frontend bundle/API URL and login page render. No production user-data mutations were used for smoke tests.
+
+## Bulk SMS: Cloud Run and scheduling (2026-12-16, Unverified)
+
+- **CPU allocation:** no file in the repo sets `--no-cpu-throttling` or `--min-instances`, and the pipeline preserves the service's
+  settings, so the backend is presumed to run with the Cloud Run default (CPU only while a request is in flight; KI-65). The SMS module
+  therefore never works after a response: sending happens inside requests with a ~20 s budget, from a queue in the database.
+  To check: `gcloud run services describe securitypro-backend --region us-central1 --project elitagroup --format="value(spec.template.metadata.annotations)"`
+  and look for `run.googleapis.com/cpu-throttling`.
+- **Enable live sending** (human, once): set the Beem variables above on the service (Console → Edit & deploy new revision → Variables,
+  or `gcloud run services update --update-env-vars`, never `--set-env-vars`, KI-40), keep `SMS_DRY_RUN` unset until a test send to a
+  staff phone has been checked, then set `SMS_DRY_RUN=false`.
+- **Scheduled sends** need Cloud Scheduler (not set up, KI-66). Example (human, Unverified):
+  ```bash
+  gcloud scheduler jobs create http securitypro-sms-dispatch --project elitagroup --location us-central1 \
+    --schedule "* * * * *" --http-method POST \
+    --uri "https://<backend-url>/api/sms/dispatch" \
+    --headers "X-Dispatch-Token=<same value as SMS_DISPATCH_TOKEN>"
+  ```
+  Each call processes due campaigns for ~20 s and returns `{due, processed}`. Without it, scheduled campaigns only go out when someone
+  calls `POST /api/sms/campaigns/{id}/process`.
