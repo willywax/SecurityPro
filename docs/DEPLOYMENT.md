@@ -205,3 +205,15 @@ every env var on the service, KI-40), run migrations yourself first, and build f
 - Revisions: `securitypro-backend-r2978b58-1217`, `securitypro-frontend-r2978b58-1217`. Candidate and live smoke checks passed; both promoted to 100% traffic.
 - Rollback revisions: backend `securitypro-backend-r2eadbeb-1106`, frontend `securitypro-frontend-r6c65a0a-1204`.
 - Validation: full migration chain and latest downgrade/re-upgrade passed on disposable PostgreSQL 17; 214 backend tests passed and 1 skipped across the initial run and targeted rerun after installing the missing local `aiosqlite` test dependency; 23 frontend tests passed. Live OpenAPI includes leave and SMS routes. Authenticated user workflows and live SMS delivery were not exercised.
+
+
+## SMS settings release — 2026-12-17 (Africa/Nairobi)
+
+- Deployed application source `5a63808` to both Cloud Run services using isolated source archives; unrelated local leave changes were excluded. PostgreSQL regression updates are committed separately as `2e42d6b`.
+- Cloud Build succeeded: backend `d1a6f12f-7e73-45c5-b8cb-c5e4400d88c8`, frontend `95acbfa0-78ab-4fa8-9864-531bfc32e85e`. Both images use tag `5a63808`.
+- Verified private backup: `gs://elitagroup-securitypro-backups/releases/20261217-5a63808/pre-release.dump` (5,148,531 bytes). After upload, streaming archive verification stalled; a separate in-memory download and `pg_restore --list` check succeeded before migration. No local dump file was created.
+- Applied production migration `e7a2c4f6b8d0` → `e8b3d5f7a9c1`; confirmed at head. Runtime credential encryption is available through the existing configured server secret.
+- Both `securitypro-backend-r5a63808-1217` and `securitypro-frontend-r5a63808-1217` passed candidate and live checks and receive 100% traffic. Candidate tags removed. Runtime environment, secrets and scaling settings preserved.
+- Rollback revisions: `securitypro-backend-r2978b58-1217` and `securitypro-frontend-r2978b58-1217`. The migration is additive; code rollback does not require schema rollback.
+- Validation: full local migration chain plus latest downgrade/re-upgrade; 63 SMS tests including PostgreSQL HTTP flow; 10 frontend tests; both cloud builds; live health, settings PUT OpenAPI schema, frontend `/settings` shell and settings bundle/API URL. No real SMS was sent and production credentials were not changed.
+- Administrators/directors can now manage Beem API key, secret key, sender ID, enabled state and test mode in Settings. See `SMS_SETTINGS.md`; saved credentials override environment defaults per organization.
