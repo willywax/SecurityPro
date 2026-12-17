@@ -27,6 +27,7 @@ from models.site import Site
 from models.sms import SmsCampaign, SmsMessage, CAMPAIGN_STATUSES, MESSAGE_STATUSES
 from models.zone import Region, Zone
 from services.beem import BeemClient, BeemUnavailable, SmsNotConfigured, env_max_recipients, get_beem_client
+from services.sms_settings import org_client, organization, configured_client, public_settings, encrypt
 from utils.auth import get_token_data
 from utils.sms import count_segments, dedupe_by_phone, normalize_phone, render, used_placeholders
 from utils.sms_dispatch import dispatch_due, process_campaign
@@ -288,12 +289,44 @@ def _scheduled_utc(value: Optional[datetime]) -> Optional[datetime]:
 
 # ------------------------------------------------------------------ endpoints (static paths first)
 
+class SmsSettingsUpdate(BaseModel):
+    enabled: bool
+    dry_run: bool = False
+    sender_id: str = Field(max_length=50)
+    api_key: Optional[str] = Field(default=None, max_length=1000)
+    secret_key: Optional[str] = Field(default=None, max_length=1000)
+
+
 @router.get("/settings")
-async def sms_settings(client: BeemClient = Depends(get_beem_client), token_data: dict = Depends(get_token_data)):
-    """Limits and test mode for the compose screen (no secrets)."""
-    _auth(token_data)
-    return {"dry_run": client.dry_run, "configured": client.configured, "max_recipients": env_max_recipients(),
+async def sms_settings(db: AsyncSession = Depends(get_db), client: BeemClient = Depends(get_beem_client),
+                       token_data: dict = Depends(get_token_data)):
+    org_id, _, _ = _auth(token_data)
+    client = await org_client(db, org_id, client)
+    return {**public_settings(client), "max_recipients": env_max_recipients(),
             "confirm_above": CONFIRM_ABOVE, "max_segments": MAX_SEGMENTS}
+
+
+@router.put("/settings")
+async def update_sms_settings(payload: SmsSettingsUpdate, db: AsyncSession = Depends(get_db),
+                              client: BeemClient = Depends(get_beem_client),
+                              token_data: dict = Depends(get_token_data)):
+    org_id, _, _ = _auth(token_data, {"admin", "director"})
+    org = await organization(db, org_id, lock=True)
+    settings = dict(org.sms_settings or {})
+    # Preserve existing environment credentials on the first save, then use only tenant settings.
+    for field, fallback in (("api_key", client._api_key), ("secret_key", client._secret_key)):
+        value = getattr(payload, field)
+        if value and value.strip():
+            settings[field] = encrypt(value.strip())
+        elif org.sms_settings is None and fallback:
+            settings[field] = encrypt(fallback)
+    settings.update(enabled=payload.enabled, dry_run=payload.dry_run, sender_id=payload.sender_id.strip())
+    effective = configured_client(settings, client)
+    if payload.enabled and not (effective._api_key and effective._secret_key and effective.sender_id):
+        raise HTTPException(400, "API key, secret key and sender ID are required to enable SMS")
+    org.sms_settings = settings
+    await db.commit()
+    return public_settings(effective)
 
 
 @router.post("/preview")
@@ -301,13 +334,15 @@ async def preview_sms(payload: SmsPreviewRequest, db: AsyncSession = Depends(get
                       client: BeemClient = Depends(get_beem_client),
                       token_data: dict = Depends(get_token_data)):
     org_id, user_id, role = _auth(token_data)
+    client = await org_client(db, org_id, client)
     resolved = await _resolve(payload, org_id, user_id, role, db)
     return {**_summary(resolved, payload.message), "dry_run": client.dry_run}
 
 
 @router.get("/balance")
-async def sms_balance(client: BeemClient = Depends(get_beem_client), token_data: dict = Depends(get_token_data)):
-    _auth(token_data, FULL_ROLES)
+async def sms_balance(db: AsyncSession = Depends(get_db), client: BeemClient = Depends(get_beem_client), token_data: dict = Depends(get_token_data)):
+    org_id, _, _ = _auth(token_data, FULL_ROLES)
+    client = await org_client(db, org_id, client)
     try:
         return await client.get_balance()
     except SmsNotConfigured as exc:
@@ -325,8 +360,6 @@ async def dispatch_sms(x_dispatch_token: Optional[str] = Header(default=None),
         raise HTTPException(status_code=503, detail="SMS dispatch is not configured")
     if not x_dispatch_token or not hmac.compare_digest(x_dispatch_token, expected):
         raise HTTPException(status_code=401, detail="Invalid dispatch token")
-    if not client.configured:
-        raise HTTPException(status_code=503, detail="SMS is not configured")
     return await dispatch_due(db, client)
 
 
@@ -335,6 +368,9 @@ async def create_campaign(payload: SmsCampaignCreate, db: AsyncSession = Depends
                           client: BeemClient = Depends(get_beem_client),
                           token_data: dict = Depends(get_token_data)):
     org_id, user_id, role = _auth(token_data)
+    client = await org_client(db, org_id, client)
+    if not client.enabled:
+        raise HTTPException(409, "SMS sending is disabled in Settings")
     scheduled_at = _scheduled_utc(payload.scheduled_at)
     if not client.configured:
         raise HTTPException(status_code=503, detail="SMS is not configured")
@@ -466,6 +502,9 @@ async def process_campaign_now(campaign_id: UUID, db: AsyncSession = Depends(get
     """Continue sending a campaign that is still in progress (or a scheduled one that is now due)."""
     org_id, user_id, role = _auth(token_data)
     campaign = await _get_campaign(db, campaign_id, org_id, user_id, role)
+    client = await org_client(db, org_id, client)
+    if not client.enabled:
+        raise HTTPException(409, "SMS sending is disabled in Settings")
     if campaign.scheduled_at and campaign.scheduled_at > datetime.now(timezone.utc):
         raise HTTPException(status_code=409, detail="This campaign is scheduled for later")
     if not client.configured:

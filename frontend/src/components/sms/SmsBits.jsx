@@ -21,13 +21,20 @@ export const useSmsSettings = () => useQuery({
 
 /** Shown whenever the backend says SMS_DRY_RUN is on: nothing reaches the provider. */
 export function TestModeBanner({ dryRun }) {
+  const settings = useSmsSettings();
+  if (settings.data?.enabled === false) return (
+    <div className="rounded-lg border border-amber-300 bg-amber-50 px-4 py-3 text-amber-900" role="status">
+      <p className="font-semibold">SMS sending is disabled</p>
+      <p className="text-sm">Queued campaigns are paused. An administrator or director can enable SMS in Settings.</p>
+    </div>
+  );
   if (!dryRun) return null;
   return (
     <div className="flex items-start gap-3 rounded-lg border border-amber-300 bg-amber-50 px-4 py-3 text-amber-900" role="status" data-testid="sms-test-mode">
       <FlaskConical className="w-5 h-5 mt-0.5 shrink-0" />
       <div>
         <p className="font-semibold">TEST MODE: nothing will be sent</p>
-        <p className="text-sm">Messages are recorded as sent, but no SMS reaches any phone until the server is switched to live sending.</p>
+        <p className="text-sm">Messages are recorded as sent, but no SMS reaches any phone until test mode is turned off in Settings.</p>
       </div>
     </div>
   );

@@ -43,6 +43,7 @@ import DailyLogDetailPage from './pages/DailyLogDetailPage';
 import EmployeeReportPage from './pages/EmployeeReportPage';
 import EmployeeReportResultsPage from './pages/EmployeeReportResultsPage';
 import SmsList from './pages/SmsList';
+import SettingsPage from './pages/SettingsPage';
 import SmsCompose from './pages/SmsCompose';
 import SmsDetail from './pages/SmsDetail';
 import { SmsGate } from './components/sms/SmsBits';
@@ -119,7 +120,7 @@ function App() {
             <Route path="/sms" element={<SmsGate><SmsList /></SmsGate>} />
             <Route path="/sms/new" element={<SmsGate><SmsCompose /></SmsGate>} />
             <Route path="/sms/:id" element={<SmsGate><SmsDetail /></SmsGate>} />
-            <Route path="/settings" element={<PlaceholderPage title="Settings" />} />
+            <Route path="/settings" element={<SettingsPage />} />
           </Route>
 
           {/* Default redirect */}

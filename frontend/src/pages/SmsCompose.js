@@ -576,7 +576,7 @@ const SmsCompose = () => {
               <LoadingButton
                 className="w-full bg-[#0F172A] hover:bg-slate-800"
                 loading={createMutation.isPending}
-                disabled={!canSend}
+                disabled={!canSend || settings.isLoading || settings.isError || settings.data?.enabled === false}
                 onClick={() => setConfirmOpen(true)}
                 data-testid="sms-review-send"
               >

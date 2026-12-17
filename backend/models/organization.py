@@ -21,6 +21,7 @@ class Organization(BaseModel):
     website = Column(String, nullable=True)
     is_active = Column(Boolean, default=True, nullable=False)
     bank_details = Column(JSON, nullable=True)  # {bank_name, account_name, account_number, branch, swift_code}
+    sms_settings = Column(JSON, nullable=True)  # Credentials are encrypted; never serialize this column.
 
     # Note: Relationships to child tables are not defined here because org_id
     # in BaseModel is used for filtering, not for SQLAlchemy relationship navigation

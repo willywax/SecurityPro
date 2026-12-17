@@ -22,6 +22,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from models.sms import SmsCampaign, SmsMessage
 from services.beem import BeemClient
+from services.sms_settings import org_client
 from utils.sms import group_by_text, chunked
 
 logger = logging.getLogger(__name__)
@@ -125,10 +126,14 @@ async def process_campaign(db: AsyncSession, campaign_id: UUID, org_id: UUID, cl
     """Send as much of one campaign as the budget allows, then update its status."""
     deadline = time.monotonic() + budget_seconds
     while time.monotonic() < deadline:
+        current_client = await org_client(db, org_id, client)
+        if not current_client.enabled or not current_client.configured:
+            await db.commit()
+            break
         rows = await _claim(db, campaign_id, org_id, CLAIM_SIZE)
         if not rows:
             break
-        await _send_claimed(db, campaign_id, org_id, rows, client)
+        await _send_claimed(db, campaign_id, org_id, rows, current_client)
     await _expire_stale(db, campaign_id, org_id)
     return await _finalise(db, campaign_id, org_id)
 

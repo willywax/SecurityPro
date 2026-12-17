@@ -4,6 +4,7 @@ import api from '@/lib/api';
 // filters and pasted numbers. Query keys all live under ['sms', ...]; invalidate ['sms'] after every mutation.
 const smsService = {
   settings: () => api.get('/sms/settings').then((r) => r.data),
+  updateSettings: (data) => api.put('/sms/settings', data).then((r) => r.data),
   balance: () => api.get('/sms/balance').then((r) => r.data),
   preview: (data) => api.post('/sms/preview', data).then((r) => r.data),
   create: (data) => api.post('/sms/campaigns', data).then((r) => r.data),

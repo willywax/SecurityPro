@@ -7,7 +7,7 @@
 - Balance: GET https://apisms.beem.africa/public/v1/vendors/balance -> {data: {credit_balance}}.
 - Encoding: only 0 (GSM) is documented for /v1/send; Unicode text is sent with 0 as well (KI-60, Unverified).
 
-Configuration comes only from the environment and is never logged:
+Environment defaults (overridden by organization settings) are never logged:
 BEEM_API_KEY, BEEM_SECRET_KEY, BEEM_SENDER_ID, SMS_DRY_RUN (true unless exactly "false").
 
 Retry policy (never re-send something Beem may already have accepted):
@@ -87,6 +87,7 @@ class BeemClient:
         self._secret_key = secret_key or ""
         self.sender_id = sender_id or ""
         self.dry_run = dry_run
+        self.enabled = True
         self._transport = transport
         self._base_url = base_url
         self.max_batch = max(1, min(max_batch, BEEM_MAX_RECIPIENTS))
@@ -136,6 +137,8 @@ class BeemClient:
                 for i in range(0, len(phones), self.max_batch)]
 
     async def send_batch(self, text: str, phones: Sequence[str]) -> BatchResult:
+        if not self.enabled:
+            raise SmsNotConfigured("SMS sending is disabled in Settings")
         if len(phones) > self.max_batch:
             raise ValueError("batch larger than the provider maximum")
         payload = self.build_payload(text, phones)
