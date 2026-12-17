@@ -85,7 +85,8 @@ async def _flow():
 
         app.dependency_overrides[get_db] = override_db
         app.dependency_overrides[get_beem_client] = lambda: state["client"]
-        saved_env = {k: os.environ.get(k) for k in ("SMS_MAX_RECIPIENTS", "SMS_DISPATCH_TOKEN")}
+        saved_env = {k: os.environ.get(k) for k in ("SMS_MAX_RECIPIENTS", "SMS_DISPATCH_TOKEN", "SMS_SETTINGS_KEY")}
+        os.environ["SMS_SETTINGS_KEY"] = "offline-settings-test-key"
         os.environ.pop("SMS_MAX_RECIPIENTS", None)
         try:
             org_id, foreign_org = uuid4(), uuid4()
@@ -181,7 +182,8 @@ async def _flow():
                 assert await sms_rows() == (0, 0)
                 settings = await call("GET", "/sms/settings", 200, user_=zm)
                 assert settings == {"dry_run": False, "configured": True, "max_recipients": 1000,
-                                    "confirm_above": 50, "max_segments": 5}
+                                    "confirm_above": 50, "max_segments": 5, "enabled": True,
+                                    "sender_id": "OPSYS", "api_key_set": True, "secret_key_set": True}
                 await call("GET", "/sms/settings", 403, user_=sm)
 
                 # ---- filter-based selection
@@ -322,6 +324,27 @@ async def _flow():
                 foreign_preview = await call("POST", "/sms/preview", 200, user_=foreign_admin, org=foreign_org, json={
                     "message": "x", "recipients": {"employee_ids": ids(alice), "client_ids": ids(client)}})
                 assert (foreign_preview["valid_count"], foreign_preview["not_found_count"]) == (0, 2)
+
+                # ---- saved settings, permission checks, tenant isolation and paused dispatch
+                pause = {"enabled": False, "dry_run": False, "sender_id": "TENANT",
+                         "api_key": "tenant-api", "secret_key": "tenant-secret"}
+                await call("PUT", "/sms/settings", 403, user_=hr, json=pause)
+                await call("PUT", "/sms/settings", 403, user_=zm, json=pause)
+                paused = await call("PUT", "/sms/settings", 200, json=pause)
+                assert not paused["enabled"] and "tenant-api" not in str(paused)
+                read = await call("GET", "/sms/settings", 200)
+                assert read["sender_id"] == "TENANT" and read["api_key_set"]
+                foreign_settings = await call("GET", "/sms/settings", 200, user_=foreign_admin, org=foreign_org)
+                assert foreign_settings["sender_id"] == "OPSYS" and foreign_settings["enabled"]
+                await call("POST", "/sms/campaigns", 409, json={"message": "paused", "recipients": {"employee_ids": ids(alice)}})
+                before = len(fake.requests)
+                await http.post("/api/sms/dispatch", headers={"X-Dispatch-Token": "test-dispatch-token"})
+                assert len(fake.requests) == before
+                enabled = await call("PUT", "/sms/settings", 200, json={"enabled": True, "dry_run": False, "sender_id": "TENANT"})
+                assert enabled["api_key_set"] and enabled["secret_key_set"]
+                sent = await call("POST", "/sms/campaigns", 201, json={"message": "settings saved", "recipients": {"employee_ids": ids(alice)}})
+                assert sent["status"] == "sent"
+
         finally:
             for key, value in saved_env.items():
                 if value is None:
