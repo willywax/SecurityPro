@@ -778,3 +778,5 @@ verification only, not a production rollback strategy.
 - Adds nullable `organizations.sms_settings` JSON. Null preserves environment configuration; saved settings override it per organization.
 - Stores enable/test-mode flags, sender ID, and encrypted API/secret keys. Settings responses never return keys. See `docs/SMS_SETTINGS.md` for encryption-key requirements.
 - Production upgrade from `e7a2c4f6b8d0` verified at head, after a readable private backup at `gs://elitagroup-securitypro-backups/releases/20261217-5a63808/pre-release.dump`.
+
+Production verification (2026-12-31): migration `f3a6c8e1b5d9` applied after a verified private backup and a zero-conflict active-allocation preflight. Database confirmed at head; see `docs/DEPLOYMENT.md` for release details.

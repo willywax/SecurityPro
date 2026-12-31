@@ -1,5 +1,5 @@
 ---
-last_updated: 2026-12-16
+last_updated: 2026-12-31
 status: direct GCP release verified 2026-11-04; GitHub pipeline still unconfigured/unverified. "Unverified" marks inference.
 ---
 
@@ -217,3 +217,14 @@ every env var on the service, KI-40), run migrations yourself first, and build f
 - Rollback revisions: `securitypro-backend-r2978b58-1217` and `securitypro-frontend-r2978b58-1217`. The migration is additive; code rollback does not require schema rollback.
 - Validation: full local migration chain plus latest downgrade/re-upgrade; 63 SMS tests including PostgreSQL HTTP flow; 10 frontend tests; both cloud builds; live health, settings PUT OpenAPI schema, frontend `/settings` shell and settings bundle/API URL. No real SMS was sent and production credentials were not changed.
 - Administrators/directors can now manage Beem API key, secret key, sender ID, enabled state and test mode in Settings. See `SMS_SETTINGS.md`; saved credentials override environment defaults per organization.
+
+## Verified release — 2026-12-31 (Africa/Nairobi)
+
+- Deployed application commit `570a4e1` from `emergent` to both Cloud Run services in `elitagroup`, `us-central1`. Clean source archives excluded local environments, credentials and the legacy backup script; existing runtime configuration was preserved.
+- GitHub Actions jobs could not start because the account was locked for billing; deployment secrets remained absent. Used the documented direct GCP fallback.
+- Cloud Build succeeded: backend `6fdd0555-aa48-4c5d-95b5-906b21c3a40d`, frontend `aa2ca2c7-680c-4d4c-b612-d5de9bec476d`. Both images use tag `570a4e1`.
+- Verified private backup: `gs://elitagroup-securitypro-backups/releases/20261231-570a4e1/pre-release.dump` (5,417,994 bytes; downloaded and checked with `pg_restore --list`). The first streaming attempt timed out before migration; retry used container tmpfs and succeeded. No local dump or credential file was created.
+- Production duplicate-active-allocation preflight found zero conflicts. Applied `e8b3d5f7a9c1` → `f3a6c8e1b5d9` and confirmed the database at head.
+- Live revisions: `securitypro-backend-r570a4e1-1231` and `securitypro-frontend-r570a4e1-1231`, each promoted to 100% after candidate checks; live checks passed and candidate tags were removed.
+- Rollback revisions: `securitypro-backend-r5a63808-1217` and `securitypro-frontend-r5a63808-1217`. Code rollback does not roll back the database.
+- Validation: full disposable PostgreSQL migration chain and latest downgrade/re-upgrade; 232 backend tests passed, 1 skipped; 29 frontend tests passed; frontend production build passed. Local allocation browser checks passed for desktop admin and mobile zone manager; leave browser checks passed for HR and zone manager across employee list/detail, offboarding, site guards, picker and daily logs. Production health, OpenAPI and SPA shell checks passed. Authenticated production workflows were not exercised.
