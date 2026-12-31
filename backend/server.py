@@ -90,6 +90,24 @@ async def run_contract_expiry_check():
             logging.error(f"Contract expiry check error: {e}")
 
 
+async def run_due_allocations():
+    """Apply allocations, transfers and removals scheduled for a date that has arrived."""
+    from db.session import AsyncSessionLocal
+    from services.leave_service import apply_due_allocations, lock_schedule
+
+    try:
+        async with AsyncSessionLocal() as db:
+            org_ids = (await db.execute(select(Organization.id))).scalars().all()
+            for org_id in org_ids:
+                await lock_schedule(db, org_id)
+                updated = await apply_due_allocations(db, org_id)
+                await db.commit()
+                if updated:
+                    logging.info(f"Applied {updated} scheduled allocation change(s) on startup.")
+    except Exception as e:
+        logging.error(f"Scheduled allocation error: {e}")
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     # Startup: Run seed script for PostgreSQL
@@ -101,6 +119,7 @@ async def lifespan(app: FastAPI):
 
     # Run contract expiry check on startup
     await run_contract_expiry_check()
+    await run_due_allocations()
 
     yield
 

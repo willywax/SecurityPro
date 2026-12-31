@@ -1,5 +1,5 @@
 """Guard site allocation and transfer models."""
-from sqlalchemy import Column, String, Date, ForeignKey, Text
+from sqlalchemy import Column, String, Date, ForeignKey, Index, Text, text
 from sqlalchemy.orm import relationship
 from sqlalchemy.dialects.postgresql import UUID
 from models.base import BaseModel
@@ -8,6 +8,10 @@ from models.base import BaseModel
 class EmployeeSiteAllocation(BaseModel):
     """Tracks which guard is allocated to which site and when."""
     __tablename__ = "employee_site_allocations"
+    __table_args__ = (
+        Index("uq_esa_one_active_per_employee", "employee_id", unique=True,
+              postgresql_where=text("status = 'active'"), sqlite_where=text("status = 'active'")),
+    )
 
     employee_id = Column(UUID(as_uuid=True), ForeignKey("employees.id", ondelete="CASCADE"), nullable=False, index=True)
     site_id = Column(UUID(as_uuid=True), ForeignKey("sites.id", ondelete="CASCADE"), nullable=False, index=True)

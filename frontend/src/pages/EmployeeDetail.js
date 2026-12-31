@@ -20,7 +20,7 @@ import HeldUnitsTable from '@/components/employees/HeldUnitsTable';
 import IssueUnitsPanel from '@/components/employees/IssueUnitsPanel';
 import { localDate } from '@/utils/localDate';
 import { UNIT_ISSUE_ROLES, UNIT_ABSCOND_ROLES } from '@/constants/userRoles';
-import { AlertTriangle, ArrowLeft, ArrowRightLeft, Camera, CheckCircle, CreditCard, Download, Eye, File, FileText, Heart, Loader2, MapPin, Package, Printer, Plus, Save, Search, ShieldCheck, Trash2, Upload, User, Users, X, XCircle } from 'lucide-react';
+import { AlertTriangle, ArrowLeft, ArrowRightLeft, CalendarDays, Camera, CheckCircle, CreditCard, Download, Eye, File, FileText, Heart, Loader2, MapPin, Package, Printer, Plus, Save, Search, ShieldCheck, Trash2, Upload, User, Users, X, XCircle } from 'lucide-react';
 import { toast } from 'sonner';
 import employeeService from '@/services/employeeService';
 import { useAuth } from '../context/AuthContext';
@@ -34,6 +34,9 @@ import { formatFileSize } from '@/utils/fileSize';
 import { LabeledInputField, LabeledSelectField, LabeledTextareaField } from '@/components/forms/labeled-fields';
 import { ID_TYPE_OPTIONS, RELATIONSHIP_OPTIONS } from '@/constants/contactOptions';
 import EmploymentTimeline from '@/components/employees/EmploymentTimeline';
+import { EmployeeLeaveBanner, EmployeeLeaveTab, OffboardLeaveWarning } from '@/components/leave/EmployeeLeave';
+import { LEAVE_ROLES } from '@/utils/leave';
+import { invalidateLeave } from '@/components/leave/useLeave';
 import ProfileCompletionWidget, { getTabCompletionPercent, TabStatusIcon } from '@/components/employees/ProfileCompletionWidget';
 
 const statusColors = {
@@ -123,6 +126,7 @@ const EmployeeDetail = () => {
   const queryClient = useQueryClient();
   const { user: authUser } = useAuth();
   const canExtend = authUser && EXTEND_ALLOWED_ROLES.has(authUser.role);
+  const canReadLeave = LEAVE_ROLES.has(authUser?.role);
   const fileInputRef = useRef(null);
   const [editing, setEditing] = useState(false);
   const [form, setForm] = useState(null);
@@ -306,6 +310,8 @@ const EmployeeDetail = () => {
       queryClient.invalidateQueries({ queryKey: ['inventory'] });
       ['asset-units', 'issuances', 'dashboard', 'store', 'stores'].forEach(key => queryClient.invalidateQueries({ queryKey: [key] }));
       queryClient.invalidateQueries({ queryKey: ['asset-unit'] });
+      // Offboarding cancels future leave and releases relief cover on the server.
+      invalidateLeave(queryClient);
       refresh();
       setShowOffboardModal(false);
       setOffboardStep(1);
@@ -688,6 +694,8 @@ const EmployeeDetail = () => {
         </div>
       </div>
 
+      <EmployeeLeaveBanner employee={employee} />
+
       <ProfileCompletionWidget
         data={completionQuery.data}
         loading={completionQuery.isLoading}
@@ -705,6 +713,7 @@ const EmployeeDetail = () => {
           <TabsTrigger value="assets" className="data-[state=active]:border-b-2 data-[state=active]:border-[#0F172A] data-[state=active]:bg-transparent rounded-none px-4 py-3"><Package className="w-4 h-4 mr-2" />Assets<TabStatusIcon percent={getTabCompletionPercent(completionQuery.data?.sections, 'assets')} /></TabsTrigger>
           <TabsTrigger value="documents" className="data-[state=active]:border-b-2 data-[state=active]:border-[#0F172A] data-[state=active]:bg-transparent rounded-none px-4 py-3"><File className="w-4 h-4 mr-2" />Documents<TabStatusIcon percent={getTabCompletionPercent(completionQuery.data?.sections, 'documents')} /></TabsTrigger>
           {!isSiteManager && <TabsTrigger value="allocation" className="data-[state=active]:border-b-2 data-[state=active]:border-[#0F172A] data-[state=active]:bg-transparent rounded-none px-4 py-3"><MapPin className="w-4 h-4 mr-2" />Allocation</TabsTrigger>}
+          {canReadLeave && employee.employee_type === 'guard' && <TabsTrigger value="leave" className="data-[state=active]:border-b-2 data-[state=active]:border-[#0F172A] data-[state=active]:bg-transparent rounded-none px-4 py-3"><CalendarDays className="w-4 h-4 mr-2" />Leave</TabsTrigger>}
         </TabsList>
 
         <TabsContent value="profile" className="mt-6">
@@ -1791,6 +1800,10 @@ const EmployeeDetail = () => {
             )}
           </div>
         </TabsContent>
+
+        {canReadLeave && employee.employee_type === 'guard' && <TabsContent value="leave" className="mt-6">
+          <EmployeeLeaveTab employee={employee} />
+        </TabsContent>}
       </Tabs>
 
       {/* Offboard Modal — 3-step wizard */}
@@ -1936,6 +1949,7 @@ const EmployeeDetail = () => {
                       <Label>Last Working Date *</Label>
                       <Input type="date" value={offboardForm.last_working_date} onChange={e => setOffboardForm(f => ({ ...f, last_working_date: e.target.value }))} />
                     </div>
+                    <OffboardLeaveWarning employeeId={employee.id} lastWorkingDate={offboardForm.last_working_date} />
                     <div className="space-y-1">
                       <Label>Notes</Label>
                       <Input value={offboardForm.departure_notes} onChange={e => setOffboardForm(f => ({ ...f, departure_notes: e.target.value }))} placeholder="Optional notes" />
@@ -2039,6 +2053,7 @@ const EmployeeDetail = () => {
                         <p className="text-slate-600">Reason: <span className="font-medium">{DEPARTURE_REASON_OPTIONS.find(o => o.value === offboardForm.departure_reason)?.label || offboardForm.departure_reason}</span></p>
                         <p className="text-slate-600">Last day: <span className="font-medium">{formatDate(offboardForm.last_working_date)}</span></p>
                       </div>
+                      <OffboardLeaveWarning employeeId={employee.id} lastWorkingDate={offboardForm.last_working_date} />
 
                       {/* What will happen */}
                       <div className="space-y-2">

@@ -1,5 +1,5 @@
 ---
-last_updated: 2026-12-16
+last_updated: 2026-12-31
 generated_by: codebase analysis
 status: auto-generated — keep in sync when making changes
 ---
@@ -24,8 +24,8 @@ The codebase has no `TODO`/`FIXME` markers; everything below comes from reading 
 | KI-05 | Contracts | Legacy `POST/PUT /employees/{id}/contracts` bypass lifecycle rules: can create a second `active` contract (then `scalar_one_or_none()` in `get_active_contract`, extend, offboard → `MultipleResultsFound` 500), number contracts by `count + 1` (collides with `CON` max+1 numbering), accept any `contract_type` string into a native enum (500 on invalid value), ignore `allowances`/`notes`. `DELETE` removes contracts of any status. | `routers/employees.py:1868–1995` |
 | KI-06 | Assets | Employee asset APIs compute `is_overdue` from `return_status`, which `POST /issuances/{id}/return` never updates → items fully returned through the Issuances page still show as overdue/pending on the employee's Assets tab and are treated as outstanding by offboarding's pre-selection. | `employees.build_employee_asset_issuances`, `issuances.return_asset` |
 | KI-07 | Inventory | Write-off with `reference_issuance_id`: availability is checked **before** releasing the issued units (writing off a lost issued item fails when no spare stock exists), `issued_count` is reduced by the issuance's full `quantity_issued` (not outstanding), and only `status == "active"` issuances are marked lost (partially returned ones are ignored). | `routers/inventory.py` `write_off` |
-| KI-08 | Allocations | `GET /allocations/available-guards` filters only `availability_status = available`; offboarding sets guards to `available`, so **resigned/terminated/absconded employees appear as allocatable**, and `allocate_guard` doesn't check `employment_status` either. | `routers/allocations.py`, `employees.offboard_employee` |
-| KI-09 | Allocations | Transfer doesn't check that the destination site is active. | `routers/allocations.py` `transfer_guard` |
+| KI-08 | Allocations | **Resolved 2026-12-31.** The guard picker and allocate share the same checks, including active guard. Was: `GET /allocations/available-guards` filters only `availability_status = available`; offboarding sets guards to `available`, so **resigned/terminated/absconded employees appear as allocatable**, and `allocate_guard` doesn't check `employment_status` either. | `routers/allocations.py`, `employees.offboard_employee` |
+| KI-09 | Allocations | **Resolved (checked in code since guard leave; confirmed 2026-12-31).** Was: Transfer doesn't check that the destination site is active. | `routers/allocations.py` `transfer_guard` |
 | KI-10 | Employees | New employees get no `employment_periods` row (only migration `f1a2…` back-filled existing ones) → `current_period_id` is NULL, offboarding records no period, and rehire creates period #2 with no period #1. | `employees.create_employee`, `offboard_employee`, `rehire_employee` |
 | KI-11 | Deletes | Hard deletes fail or cascade unexpectedly: deleting an employee with allocation/transfer history → 500 (ORM NULLs NOT NULL FK); deleting a site with allocations → 500; deleting a client with invoices/payments or allocated sites → 500; deleting a site cascades its `invoice_sites` (invoice totals become stale) and daily logs. Client/Site delete buttons have no confirmation. | employees/sites/clients routers; `ClientDetail.js`, `SiteDetail.js` |
 | KI-12 | Auth | Login compares email case-sensitively, while the users API lower-cases emails → a user whose address is typed with capitals can't log in unless they type it in lowercase. `users.email` is **globally** unique but the API checks per-org → cross-org duplicate hits an IntegrityError 500. | `routers/auth.py`, `routers/users.py` |
@@ -242,9 +242,24 @@ unique `(log_id, employee_id)`.
 - **KI-64:** `GET /clients` only returns clients that already have a site in a zone manager's zones, so a zone manager cannot pick a brand-new client when creating its first site.
 
 
+### Guard allocation rules (2026-12-31)
+
+- **Resolved:** wrong-site removal released the guard; transfer put the guard on both rosters on `transfer_date`; the picker and allocate disagreed; any future leave blocked allocation; future-dated changes applied at once. Tests: `backend/tests/test_allocations_db.py`.
+- **KI-72:** `current_site_id`/`availability_status` catch up with scheduled changes only at server startup or on the org's next allocate/transfer/deallocate. Until then employee filters and counts, reports, SMS recipients, asset-issue lists and site-manager scope use the old site (employee responses, site guards and duty rosters are right). Needs a daily scheduled job. The zone-manager dashboard's `allocation_gaps` counts `active` rows whatever their dates.
+- **KI-73 (resolved 2026-12-31):** Transfer accepted a destination with a pending deactivation request; it is now refused, like allocate.
+- **KI-74 (resolved 2026-12-31):** The site guards list hid guards who had not started yet. `include_upcoming=true` lists them and the site page shows "Starts …".
+- **Resolved 2026-12-31 (UI):** the transfer dialog could not list sites (`page_size=200` is above the API limit of 100); `AllocationsPage` showed blank guard names; allocation dates defaulted to UTC (KI-19 stays open for other pages).
+- **KI-76:** "Manage Guards" on `AllocationsPage` links to `/sites/:id?tab=guards`, but `SiteDetail` ignores `tab` and opens on Info.
+- **KI-77:** React Query runs with `refetchOnMount: false`, so `invalidateQueries` does not refresh pages that are not open; they stay stale for up to 10 minutes. Fixed for allocations only (`refreshAllocations` in `SiteDetail`).
+- **KI-75:** `test_employee_status_history.py` fails with "Event loop is closed" when it runs after another file that uses the shared engine (e.g. `test_site_manager_scope.py`); it passes in the documented order.
+- Migration `f3a6c8e1b5d9` stops if production holds guards with more than one active allocation; whether it does is unknown.
+
 ### Guard leave rollout (2026-12-16)
 
 - The backend now derives employee on_leave/overdue_return and display_status, with leave workflow and relief cover. Existing legacy employment_status=on_leave rows are not backfilled; HR must reconcile them against actual employment records. Direct new writes of that enum value are rejected.
-- Frontend leave screens/status display are deferred. Clients must use the new duty-roster endpoint for leave-aware attendance; submissions naming a guard on leave are rejected. Permanent allocation lists retain the guard.
+- Frontend (parts 1 and 2, 2026-12-16/17): leave page, plus leave state on the employee list/page, site guards, the site allocate picker, daily-log submission and offboarding. Daily-log submission now builds rows from the duty roster, so a site with a guard on leave no longer fails with "Attendance guard is on leave" (that failure existed between the backend release and part 2). Permanent allocation lists retain the guard.
+- Part 2 leave views load all pending+approved requests the user can see (no server-side date filter) and fetch cover per guard on leave; fine for current volumes, a candidate for a summary endpoint later. `AllocationsPage` (read-only overview) does not list guards on leave.
+- `LEAVE_ROLES`/`APPROVE_ROLES` live in `frontend/src/utils/leave.js` (part 1) rather than `constants/userRoles.js`; part 2 reuses them. Move them when leave code is next touched.
+- A guard whose leave has ended but has no recorded return (overdue) is on the server duty roster and can be marked absent; the UI labels them "Return overdue" elsewhere.
 - Entitlement calculations, balance warnings and payroll integration are deliberately deferred. Existing payroll finalization/edit issues (KI-35) remain unchanged. See BUSINESS_RULES.md for the documented future requirements.
 - The fast leave suite uses in-memory SQLite; the separate small PostgreSQL test checks seed idempotence and concurrent overlap rejection.

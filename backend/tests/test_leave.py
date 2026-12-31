@@ -282,7 +282,10 @@ def test_allocation_and_attendance_integrations():
         allocate = await s.client.post(f"/api/allocations/sites/{s.site}/allocate", json={"employee_id": str(s.reliever), "start_date": str(s.today)})
         assert allocate.status_code == 400
         assert "relief cover" in allocate.json()["detail"]
-        transfer = await s.client.post(f"/api/allocations/employees/{s.guard}/transfer", json={"to_site_id": str(s.site), "transfer_date": str(s.today), "reason": "Move"})
+        other = uuid4()
+        s.db.add(Site(id=other, org_id=s.org, client_id=uuid4(), site_id="S2", site_name="Other", region_id=s.region))
+        await s.db.commit()
+        transfer = await s.client.post(f"/api/allocations/employees/{s.guard}/transfer", json={"to_site_id": str(other), "transfer_date": str(s.today), "reason": "Move"})
         assert transfer.status_code == 400
         assert "leave" in transfer.json()["detail"]
         s.token.update(sub=str(s.hr), role="hr")
@@ -296,4 +299,33 @@ def test_allocation_and_attendance_integrations():
         log = await s.client.post("/api/daily-logs", json=body)
         assert log.status_code == 201, log.text
         assert [r["employee_id"] for r in log.json()["attendance"]] == [str(s.reliever)]
+    asyncio.run(scenario(check))
+
+
+def test_away_filter_includes_overdue_and_excludes_returned_or_future():
+    async def check(s):
+        rows = [
+            ("approved", -2, 2, None, True),     # on leave today
+            ("approved", -5, -1, None, True),    # overdue return
+            ("approved", 1, 3, None, False),     # starts tomorrow
+            ("pending", -1, 1, None, False),
+            ("completed", -5, -1, -1, False),    # returned
+        ]
+        expected = set()
+        for status, start, end, returned, away in rows:
+            employee = uuid4()
+            s.db.add(Employee(id=employee, org_id=s.org, employee_id=f"A{len(expected)}{start}{end}", first_name="Away",
+                              last_name=status, physical_address="Test", region_id=s.region))
+            s.db.add(LeaveRequest(org_id=s.org, employee_id=employee, leave_type_id=s.kind, status=status,
+                                  start_date=s.today + timedelta(days=start), end_date=s.today + timedelta(days=end),
+                                  days=1, reason="Test", requested_by=s.hr,
+                                  actual_return_date=s.today + timedelta(days=returned) if returned is not None else None))
+            if away:
+                expected.add(employee)
+        # Another organisation's approved leave must never leak into this filter.
+        s.db.add(LeaveRequest(org_id=s.foreign, employee_id=uuid4(), leave_type_id=s.kind, status="approved",
+                              start_date=s.today, end_date=s.today, days=1, reason="Test", requested_by=s.hr))
+        await s.db.commit()
+        found = set((await s.db.execute(service.away_employee_ids(s.org, s.today))).scalars().all())
+        assert found == expected
     asyncio.run(scenario(check))

@@ -1,5 +1,5 @@
 ---
-last_updated: 2026-12-16
+last_updated: 2026-12-31
 status: curated; invariants taken from docs/BUSINESS_RULES.md and code, not DB constraints unless stated
 ---
 
@@ -16,7 +16,8 @@ Per-table columns, enum storage and the migration list are in [DATABASE.md](DATA
 ## Invariants (enforced in code unless noted; almost none by DB constraint, so bugs corrupt silently)
 1. **Tenancy**: every row has `org_id`; every query filters it. No FK, no RLS.
 2. **One active contract per employee** (router logic only; legacy `/employees/{id}/contracts` can break it, KI-05).
-3. **One active allocation per guard**; `employees.availability_status` and `current_site_id` mirror it. Allocate, transfer,
+3. **One active allocation per guard** (partial unique index since `f3a6c8e1b5d9`); `employees.availability_status` and `current_site_id`
+   mirror the row dated **today**, not a scheduled one (`leave_service.sync_current_sites`). Allocate, transfer,
    deallocate, site deactivation approval and offboarding must all keep them in sync.
 4. **Employee status vs contract**: contract expiry → employee `inactive`; terminate → `terminated`; create/renew → `active`;
    offboarding maps departure reason → status; rehire → `rehired`. Only `active`/`rehired` count as current.

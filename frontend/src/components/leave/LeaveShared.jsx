@@ -55,3 +55,7 @@ export function CoverSummary({ requestId, employees }) {
   if (!query.data.length) return <span className="text-xs font-medium text-amber-700">No reliever</span>;
   return <div className="text-xs text-slate-600"><EmployeeName id={query.data[0].reliever_employee_id} employees={employees} />{query.data.length > 1 && <span> +{query.data.length - 1}</span>}</div>;
 }
+export function LeaveStateBadge({ onLeave, overdue, className = '' }) {
+  if (!onLeave && !overdue) return null;
+  return <Badge variant="outline" data-testid="leave-state-badge" className={`whitespace-nowrap font-medium ${overdue ? 'border-red-200 bg-red-50 text-red-700' : 'border-amber-200 bg-amber-50 text-amber-800'} ${className}`}>{overdue ? 'Overdue return' : 'On leave'}</Badge>;
+}

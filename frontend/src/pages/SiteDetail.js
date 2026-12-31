@@ -27,10 +27,17 @@ import allocationService from '@/services/allocationService';
 import dailyLogService from '@/services/dailyLogService';
 import { formatApiError } from '@/utils/errors';
 import { useAuth } from '@/context/AuthContext';
+import { SiteGuardLeave, useSiteLeave, useOnLeavePickerRows, useAllocationLeave, DisabledGuardRow } from '@/components/leave/SiteLeave';
+import { useTanzaniaToday } from '@/components/leave/useLeave';
+import { useDebounce } from '@/hooks/useDebounce';
+import { dateLabel } from '@/utils/leave';
+import { localToday } from '@/utils/localDate';
 
 const emptyForm = { client_id: '', region_id: '', site_name: '', region: '', district: '', ward: '', address: '', contact_person: '', contact_phone: '', status: 'active', notes: '' };
 const phonePattern = /^(\+255|0)[67]\d{8}$/;
 const formatDate = (v) => (v ? new Date(v).toLocaleDateString() : '-');
+
+const blankAssign = () => ({ guard: null, start_date: localToday(), notes: '' });
 
 const APPROVER_ROLES = new Set(['admin', 'director', 'manager']);
 
@@ -49,16 +56,23 @@ const SiteDetail = () => {
 
   // Assign modal
   const [showAssignModal, setShowAssignModal] = useState(false);
-  const [assignForm, setAssignForm] = useState({ employee_id: '', start_date: new Date().toISOString().split('T')[0], notes: '' });
+  const [assignForm, setAssignForm] = useState(blankAssign);
   const [guardSearch, setGuardSearch] = useState('');
+  const guardTerm = useDebounce(guardSearch.trim());
+  // Validation or server error of the open assign/transfer/remove dialog
+  const [formError, setFormError] = useState('');
+  const today = useTanzaniaToday();
 
   // Transfer modal
   const [transferTarget, setTransferTarget] = useState(null);
-  const [transferForm, setTransferForm] = useState({ to_site_id: '', transfer_date: new Date().toISOString().split('T')[0], reason: '' });
+  const [transferForm, setTransferForm] = useState({ to_site: null, transfer_date: '', reason: '' });
   const [siteSearch, setSiteSearch] = useState('');
+  const siteTerm = useDebounce(siteSearch.trim());
 
   // Remove confirm
   const [removeTarget, setRemoveTarget] = useState(null);
+  const [lastDay, setLastDay] = useState('');
+  const removeUpcoming = removeTarget?.start_date > today;
 
   // Deactivation modals
   const [showRequestModal, setShowRequestModal] = useState(false);
@@ -83,17 +97,24 @@ const SiteDetail = () => {
   const regions = Array.isArray(regionsQuery.data) ? regionsQuery.data : regionsQuery.data?.data || [];
   const regionPlaceholder = regionsQuery.isLoading ? 'Loading regions...' : regionsQuery.isError ? 'Failed to load regions' : regions.length === 0 ? 'No active regions available' : 'Select region';
   const siteQuery = useQuery({ queryKey: ['site', id], queryFn: () => siteService.getById(id), enabled: !isCreate });
-  const guardsQuery = useQuery({ queryKey: ['site', id, 'guards'], queryFn: () => allocationService.getSiteGuards(id), enabled: !isCreate });
+  const guardsQuery = useQuery({ queryKey: ['site', id, 'guards'], queryFn: () => allocationService.getSiteGuards(id, { include_upcoming: isSiteManager ? undefined : true }), enabled: !isCreate });
   const dailyLogsQuery = useQuery({ queryKey: ['site', id, 'daily-logs'], queryFn: () => dailyLogService.getSiteLogs(id), enabled: !isCreate });
   const availableGuardsQuery = useQuery({
-    queryKey: ['available-guards', guardSearch],
-    queryFn: () => allocationService.getAvailableGuards({ search: guardSearch || undefined }),
-    enabled: showAssignModal,
+    queryKey: ['available-guards', guardTerm, assignForm.start_date],
+    queryFn: () => allocationService.getAvailableGuards({ search: guardTerm || undefined, start_date: assignForm.start_date }),
+    enabled: showAssignModal && !!assignForm.start_date,
+    staleTime: 0,
+    placeholderData: (previous) => previous,
   });
-  const allSitesQuery = useQuery({
-    queryKey: ['sites', 'transfer-dropdown'],
-    queryFn: () => siteService.getAll({ page: 1, page_size: 200 }),
+  const siteLeave = useSiteLeave((guardsQuery.data || []).map(g => g.employee_id), !isCreate && !isSiteManager);
+  const onLeavePickerQuery = useOnLeavePickerRows({ search: guardTerm, enabled: showAssignModal && !isSiteManager });
+  const allocationLeave = useAllocationLeave(!isCreate && !isSiteManager);
+  const transferSitesQuery = useQuery({
+    queryKey: ['sites', 'transfer-search', siteTerm],
+    queryFn: () => siteService.getAll({ page: 1, page_size: 50, search: siteTerm || undefined, status_filter: 'active' }),
     enabled: !!transferTarget,
+    staleTime: 0,
+    placeholderData: (previous) => previous,
   });
 
   useEffect(() => {
@@ -163,43 +184,76 @@ const SiteDetail = () => {
     onError: (error) => toast.error(formatApiError(error, 'Failed to delete site')),
   });
 
+  const closeAssign = () => { setShowAssignModal(false); setGuardSearch(''); setAssignForm(blankAssign()); setFormError(''); };
+  const openTransfer = (alloc) => {
+    const today = localToday();
+    setTransferTarget(alloc);
+    setTransferForm({ to_site: null, transfer_date: alloc.start_date > today ? alloc.start_date : today, reason: '' });
+    setSiteSearch('');
+    setFormError('');
+  };
+  const openRemove = (alloc) => { setRemoveTarget(alloc); setLastDay(''); setFormError(''); };
+
+  // Drops cached copies nobody is showing: with refetchOnMount off, invalidating them alone would leave the
+  // destination site, Allocations and employee pages stale when they are opened next.
+  const refreshAllocations = (employeeId, toSiteId) => [
+    ['site', id, 'guards'], ...(toSiteId ? [['site', toSiteId, 'guards']] : []), ['available-guards'], ['allocations'], ['employees'],
+    ['employee', employeeId], ['duty-roster'], ['site-guards'],
+  ].forEach((queryKey) => {
+    queryClient.removeQueries({ queryKey, type: 'inactive' });
+    queryClient.invalidateQueries({ queryKey });
+  });
+
   const assignMutation = useMutation({
     mutationFn: (payload) => allocationService.allocateGuard(id, payload),
-    onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ['site', id, 'guards'] });
-      queryClient.invalidateQueries({ queryKey: ['available-guards'] });
-      queryClient.invalidateQueries({ queryKey: ['employees'] });
-      setShowAssignModal(false);
-      setAssignForm({ employee_id: '', start_date: new Date().toISOString().split('T')[0], notes: '' });
-      setGuardSearch('');
+    onSuccess: (_, payload) => {
+      refreshAllocations(payload.employee_id);
+      closeAssign();
       toast.success('Guard assigned to site');
     },
-    onError: (error) => toast.error(formatApiError(error, 'Failed to assign guard')),
+    onError: (error) => setFormError(formatApiError(error, 'Failed to assign guard')),
   });
 
   const transferMutation = useMutation({
     mutationFn: ({ empId, payload }) => allocationService.transferGuard(empId, payload),
-    onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ['site', id, 'guards'] });
-      queryClient.invalidateQueries({ queryKey: ['employees'] });
+    onSuccess: (_, { empId, payload }) => {
+      refreshAllocations(empId, payload.to_site_id);
       setTransferTarget(null);
-      setTransferForm({ to_site_id: '', transfer_date: new Date().toISOString().split('T')[0], reason: '' });
       toast.success('Guard transferred');
     },
-    onError: (error) => toast.error(formatApiError(error, 'Failed to transfer guard')),
+    onError: (error) => setFormError(formatApiError(error, 'Failed to transfer guard')),
   });
 
   const removeMutation = useMutation({
-    mutationFn: (empId) => allocationService.deallocateGuard(id, empId),
-    onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ['site', id, 'guards'] });
-      queryClient.invalidateQueries({ queryKey: ['available-guards'] });
-      queryClient.invalidateQueries({ queryKey: ['employees'] });
+    mutationFn: ({ empId, endDate }) => allocationService.deallocateGuard(id, empId, endDate),
+    onSuccess: (_, { empId }) => {
+      refreshAllocations(empId);
       setRemoveTarget(null);
       toast.success('Guard removed from site');
     },
-    onError: (error) => toast.error(formatApiError(error, 'Failed to remove guard')),
+    onError: (error) => setFormError(formatApiError(error, 'Failed to remove guard')),
   });
+
+  const submitAssign = () => {
+    if (!assignForm.guard) { setFormError('Select a guard'); return; }
+    if (!assignForm.start_date) { setFormError('Start date is required'); return; }
+    setFormError('');
+    assignMutation.mutate({ employee_id: assignForm.guard.id, start_date: assignForm.start_date, notes: assignForm.notes || null });
+  };
+  const submitTransfer = () => {
+    const { to_site, transfer_date, reason } = transferForm;
+    if (!to_site) { setFormError('Select a destination site'); return; }
+    if (!transfer_date) { setFormError('Transfer date is required'); return; }
+    if (transfer_date < transferTarget.start_date) { setFormError(`Transfer date cannot be before ${dateLabel(transferTarget.start_date, true)}`); return; }
+    if (!reason.trim()) { setFormError('Reason is required'); return; }
+    setFormError('');
+    transferMutation.mutate({ empId: transferTarget.employee_id, payload: { to_site_id: to_site.id, transfer_date, reason: reason.trim() } });
+  };
+  const submitRemove = () => {
+    if (lastDay && lastDay < removeTarget.start_date) { setFormError(`Last day cannot be before ${dateLabel(removeTarget.start_date, true)}`); return; }
+    setFormError('');
+    removeMutation.mutate({ empId: removeTarget.employee_id, endDate: lastDay });
+  };
 
   // Deactivation mutations
   const requestDeactivationMutation = useMutation({
@@ -218,6 +272,7 @@ const SiteDetail = () => {
     onSuccess: () => {
       invalidateSite();
       queryClient.invalidateQueries({ queryKey: ['site', id, 'guards'] });
+      ['duty-roster', 'site-guards'].forEach(key => queryClient.invalidateQueries({ queryKey: [key] }));
       queryClient.invalidateQueries({ queryKey: ['employees'] });
       setShowApproveModal(false);
       toast.success('Site deactivated and guards deallocated');
@@ -249,9 +304,16 @@ const SiteDetail = () => {
   if (siteQuery.isError) return <Card><CardContent className="py-12 text-center text-red-600">{formatApiError(siteQuery.error, 'Failed to load site')}</CardContent></Card>;
 
   const site = siteQuery.data;
-  const allSites = (allSitesQuery.data?.data || []).filter(s => s.id !== id);
-  const filteredSites = siteSearch ? allSites.filter(s => s.site_name.toLowerCase().includes(siteSearch.toLowerCase())) : allSites;
-  const allocatedCount = guardsQuery.data?.length ?? 0;
+  // The server refuses inactive destinations and those awaiting deactivation.
+  const transferSites = (transferSitesQuery.data?.data || []).filter(s => s.id !== id && s.deactivation_status !== 'pending_approval');
+  const allocatedCount = (guardsQuery.data || []).filter(g => g.start_date <= today).length;
+  const availableGuards = availableGuardsQuery.data || [];
+  const inSiteRegion = (g) => !!site?.region_name && g.region_name === site.region_name && g.zone_name === site.zone_name;
+  const guardGroups = [
+    { label: `This site's region: ${site?.region_name || ''}`, guards: availableGuards.filter(inSiteRegion) },
+    { label: 'Other regions', guards: availableGuards.filter(g => !inSiteRegion(g)) },
+  ];
+  const unavailableOnLeave = (onLeavePickerQuery.data || []).filter(e => allocationLeave(e.id, assignForm.start_date).blocked && !availableGuards.some(g => g.id === e.id));
   const isInactive = site?.status === 'inactive';
   const isPending = site?.deactivation_status === 'pending_approval';
 
@@ -507,15 +569,19 @@ const SiteDetail = () => {
                   <thead className="bg-slate-50 border-b border-slate-200">
                     <tr>
                       <th className="text-left px-4 py-3 font-medium text-slate-600">Guard</th>
-                      <th className="text-left px-4 py-3 font-medium text-slate-600">Guard No</th>
-                      <th className="text-left px-4 py-3 font-medium text-slate-600">Phone</th>
-                      <th className="text-left px-4 py-3 font-medium text-slate-600">Since</th>
+                      <th className="hidden text-left px-4 py-3 font-medium text-slate-600 sm:table-cell">Guard No</th>
+                      <th className="hidden text-left px-4 py-3 font-medium text-slate-600 sm:table-cell">Phone</th>
+                      <th className="hidden text-left px-4 py-3 font-medium text-slate-600 sm:table-cell">Start date</th>
                       {!isInactive && <th className="text-right px-4 py-3 font-medium text-slate-600">Actions</th>}
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-100">
-                    {guardsQuery.data.map((alloc) => (
-                      <tr key={alloc.id} className="hover:bg-slate-50">
+                    {guardsQuery.data.map((alloc) => {
+                      const leave = siteLeave.byEmployee.get(alloc.employee_id);
+                      const leaveNote = leave ? '' : allocationLeave(alloc.employee_id, today).label;
+                      const upcoming = alloc.start_date > today;
+                      return (
+                      <tr key={alloc.id} className={leave ? 'bg-slate-50/60' : 'hover:bg-slate-50'} data-on-leave={leave ? 'true' : undefined}>
                         <td className="px-4 py-3">
                           <div className="flex items-center gap-2">
                             {alloc.photo_url ? (
@@ -525,26 +591,34 @@ const SiteDetail = () => {
                                 {alloc.employee_name?.[0]}
                               </div>
                             )}
-                            <Link to={`/employees/${alloc.employee_id}`} className="font-medium text-slate-900 hover:underline">{alloc.employee_name}</Link>
+                            <div className={leave ? 'opacity-90' : ''}>
+                              <Link to={`/employees/${alloc.employee_id}`} className={`font-medium hover:underline ${leave ? 'text-slate-500' : 'text-slate-900'}`}>{alloc.employee_name}</Link>
+                              <p className="text-xs text-slate-500 sm:hidden">{[alloc.guard_no, alloc.phone].filter(Boolean).join(' · ')}<br />From {dateLabel(alloc.start_date, true)}</p>
+                              {upcoming && <Badge variant="outline" className="border-blue-200 sm:ml-2 bg-blue-50 text-blue-800">Starts {dateLabel(alloc.start_date)}</Badge>}
+                              {alloc.end_date && <Badge variant="outline" className="border-amber-200 sm:ml-2 bg-amber-50 text-amber-800">Last day {dateLabel(alloc.end_date)}</Badge>}
+                              {leave && <SiteGuardLeave state={leave} siteId={id} />}
+                              {leaveNote && <p className="mt-1 text-xs text-slate-500">{leaveNote}</p>}
+                            </div>
                           </div>
                         </td>
-                        <td className="px-4 py-3 font-mono text-xs text-slate-600">{alloc.guard_no || '-'}</td>
-                        <td className="px-4 py-3 text-slate-600">{alloc.phone || '-'}</td>
-                        <td className="px-4 py-3 text-slate-600">{formatDate(alloc.start_date)}</td>
+                        <td className="hidden px-4 py-3 font-mono text-xs text-slate-600 sm:table-cell">{alloc.guard_no || '-'}</td>
+                        <td className="hidden px-4 py-3 text-slate-600 sm:table-cell">{alloc.phone || '-'}</td>
+                        <td className="hidden px-4 py-3 whitespace-nowrap text-slate-600 sm:table-cell">{dateLabel(alloc.start_date, true)}</td>
                         {!isInactive && (
                           <td className="px-4 py-3">
-                            <div className="flex items-center justify-end gap-2">
-                              <PermissionGate module="sites" action="edit"><Button variant="outline" size="sm" onClick={() => { setTransferTarget(alloc); setTransferForm({ to_site_id: '', transfer_date: new Date().toISOString().split('T')[0], reason: '' }); }}>
+                            <div className="flex flex-col items-stretch justify-end gap-2 sm:flex-row sm:items-center">
+                              {alloc.status === 'active' && <PermissionGate module="sites" action="edit"><Button variant="outline" size="sm" onClick={() => openTransfer(alloc)}>
                                 <ArrowRightLeft className="w-3 h-3 mr-1" />Transfer
-                              </Button></PermissionGate>
-                              <PermissionGate module="sites" action="edit"><Button variant="outline" size="sm" className="text-red-600 hover:text-red-700 hover:bg-red-50 border-red-200" onClick={() => setRemoveTarget(alloc)}>
-                                <UserMinus className="w-3 h-3 mr-1" />Remove
-                              </Button></PermissionGate>
+                              </Button></PermissionGate>}
+                              {alloc.status === 'active' && <PermissionGate module="sites" action="edit"><Button variant="outline" size="sm" className="text-red-600 hover:text-red-700 hover:bg-red-50 border-red-200" onClick={() => openRemove(alloc)}>
+                                <UserMinus className="w-3 h-3 mr-1" />{upcoming ? 'Cancel' : 'Remove'}
+                              </Button></PermissionGate>}
                             </div>
                           </td>
                         )}
                       </tr>
-                    ))}
+                      );
+                    })}
                   </tbody>
                 </table>
               </div>
@@ -714,62 +788,80 @@ const SiteDetail = () => {
       {/* Assign Guard Modal */}
       {showAssignModal && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">
-          <Card className="w-full max-w-lg">
+          <Card className="max-h-[calc(100vh-2rem)] w-full max-w-lg overflow-y-auto" role="dialog" aria-modal="true" aria-label="Assign guard">
             <CardHeader className="pb-3">
               <div className="flex items-center justify-between">
                 <CardTitle className="text-lg">Assign Guard to {site?.site_name}</CardTitle>
-                <button onClick={() => { setShowAssignModal(false); setGuardSearch(''); setAssignForm({ employee_id: '', start_date: new Date().toISOString().split('T')[0], notes: '' }); }}>
+                <button type="button" aria-label="Close" onClick={closeAssign}>
                   <X className="w-5 h-5 text-slate-400 hover:text-slate-700" />
                 </button>
               </div>
             </CardHeader>
             <CardContent className="space-y-4">
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                <div className="space-y-1">
+                  <Label htmlFor="assign-start">Start Date *</Label>
+                  <Input id="assign-start" type="date" value={assignForm.start_date} onChange={e => { setAssignForm(f => ({ ...f, start_date: e.target.value })); setFormError(''); }} />
+                </div>
+                <div className="space-y-1">
+                  <Label htmlFor="assign-notes">Notes</Label>
+                  <Input id="assign-notes" value={assignForm.notes} onChange={e => setAssignForm(f => ({ ...f, notes: e.target.value }))} placeholder="Optional" />
+                </div>
+              </div>
               <div className="space-y-1">
-                <Label>Search Available Guards</Label>
-                <Input placeholder="Name, guard no..." value={guardSearch} onChange={e => setGuardSearch(e.target.value)} />
+                <Label htmlFor="assign-search">Search Available Guards</Label>
+                <Input id="assign-search" placeholder="Name, guard no..." value={guardSearch} onChange={e => setGuardSearch(e.target.value)} />
               </div>
               <div className="border rounded-lg overflow-hidden">
-                {availableGuardsQuery.isLoading ? (
+                {!assignForm.start_date ? (
+                  <p className="text-sm text-slate-500 text-center py-6">Choose a start date to see available guards</p>
+                ) : availableGuardsQuery.isPending ? (
                   <div className="flex justify-center py-6"><Loader2 className="w-5 h-5 animate-spin text-slate-400" /></div>
-                ) : !availableGuardsQuery.data?.length ? (
+                ) : availableGuardsQuery.isError ? (
+                  <p role="alert" className="text-sm text-red-600 text-center py-6">{formatApiError(availableGuardsQuery.error, 'Failed to load available guards')}</p>
+                ) : !availableGuards.length && !unavailableOnLeave.length ? (
                   <p className="text-sm text-slate-500 text-center py-6">No available guards found</p>
                 ) : (
-                  <div className="divide-y divide-slate-100 max-h-52 overflow-y-auto">
-                    {availableGuardsQuery.data.map(g => (
-                      <button key={g.id} type="button" onClick={() => setAssignForm(f => ({ ...f, employee_id: g.id }))}
-                        className={`w-full text-left px-4 py-3 hover:bg-slate-50 transition-colors ${assignForm.employee_id === g.id ? 'bg-blue-50 border-l-2 border-blue-500' : ''}`}>
-                        <div className="flex items-center justify-between">
-                          <div>
-                            <p className="font-medium text-slate-900 text-sm">{g.first_name} {g.last_name}</p>
-                            <p className="text-xs text-slate-500">{[g.guard_no, g.phone_1, g.region_name].filter(Boolean).join(' · ')}</p>
-                          </div>
-                          {assignForm.employee_id === g.id && <span className="text-xs text-blue-600 font-medium">Selected</span>}
+                  <div className={cn('max-h-52 overflow-y-auto', availableGuardsQuery.isPlaceholderData && 'opacity-60')}>
+                    {guardGroups.map(group => group.guards.length > 0 && (
+                      <div key={group.label} role="group" aria-label={group.label}>
+                        {guardGroups[0].guards.length > 0 && <p className="sticky top-0 z-10 border-b border-slate-100 bg-slate-50 px-4 py-1.5 text-xs font-semibold text-slate-600">{group.label}</p>}
+                        <div className="divide-y divide-slate-100">
+                          {group.guards.map(g => {
+                            const selected = assignForm.guard?.id === g.id;
+                            const { label } = allocationLeave(g.id, assignForm.start_date);
+                            return (
+                              <button key={g.id} type="button" aria-pressed={selected} onClick={() => { setAssignForm(f => ({ ...f, guard: g })); setFormError(''); }}
+                                className={`w-full text-left px-4 py-3 hover:bg-slate-50 transition-colors ${selected ? 'bg-blue-50 border-l-2 border-blue-500' : ''}`}>
+                                <div className="flex items-center justify-between gap-3">
+                                  <div className="min-w-0">
+                                    <p className="font-medium text-slate-900 text-sm">{g.first_name} {g.last_name}</p>
+                                    <p className="text-xs text-slate-500">{[g.guard_no, g.phone_1].filter(Boolean).join(' · ')}</p>
+                                    <p className="text-xs text-slate-500">{[g.region_name, g.zone_name].filter(Boolean).join(' · ') || 'No region'}</p>
+                                    {label && <p className="text-xs text-amber-700">{label}</p>}
+                                  </div>
+                                  {selected && <span className="text-xs text-blue-600 font-medium">Selected</span>}
+                                </div>
+                              </button>
+                            );
+                          })}
                         </div>
-                      </button>
+                      </div>
+                    ))}
+                    {unavailableOnLeave.map(e => (
+                      <DisabledGuardRow key={`leave-${e.id}`} name={e.full_name} detail={[e.guard_no, e.phone_1].filter(Boolean).join(' · ')} reason={allocationLeave(e.id, assignForm.start_date).label} />
                     ))}
                   </div>
                 )}
               </div>
-              <div className="grid grid-cols-2 gap-3">
-                <div className="space-y-1">
-                  <Label>Start Date *</Label>
-                  <Input type="date" value={assignForm.start_date} onChange={e => setAssignForm(f => ({ ...f, start_date: e.target.value }))} />
-                </div>
-                <div className="space-y-1">
-                  <Label>Notes</Label>
-                  <Input value={assignForm.notes} onChange={e => setAssignForm(f => ({ ...f, notes: e.target.value }))} placeholder="Optional" />
-                </div>
-              </div>
+              {assignForm.guard && <p className="text-sm text-slate-700">Selected: <span className="font-medium">{assignForm.guard.first_name} {assignForm.guard.last_name}</span></p>}
+              {formError && <p role="alert" className="rounded-md border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-700">{formError}</p>}
               <div className="flex gap-2 pt-1">
                 <PermissionGate module="sites" action="edit"><Button className="bg-[#0F172A] hover:bg-slate-800" disabled={assignMutation.isPending}
-                  onClick={() => {
-                    if (!assignForm.employee_id) { toast.error('Select a guard'); return; }
-                    if (!assignForm.start_date) { toast.error('Start date is required'); return; }
-                    assignMutation.mutate({ employee_id: assignForm.employee_id, start_date: assignForm.start_date, notes: assignForm.notes || null });
-                  }}>
+                  onClick={submitAssign}>
                   {assignMutation.isPending ? <Loader2 className="w-4 h-4 animate-spin mr-2" /> : <Plus className="w-4 h-4 mr-2" />}Assign
                 </Button></PermissionGate>
-                <PermissionGate module="sites" action="edit"><Button variant="outline" onClick={() => { setShowAssignModal(false); setGuardSearch(''); }}>Cancel</Button></PermissionGate>
+                <PermissionGate module="sites" action="edit"><Button variant="outline" onClick={closeAssign}>Cancel</Button></PermissionGate>
               </div>
             </CardContent>
           </Card>
@@ -779,11 +871,11 @@ const SiteDetail = () => {
       {/* Transfer Modal */}
       {transferTarget && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">
-          <Card className="w-full max-w-md">
+          <Card className="max-h-[calc(100vh-2rem)] w-full max-w-md overflow-y-auto" role="dialog" aria-modal="true" aria-label="Transfer guard">
             <CardHeader className="pb-3">
               <div className="flex items-center justify-between">
                 <CardTitle className="text-lg">Transfer Guard</CardTitle>
-                <button onClick={() => setTransferTarget(null)}><X className="w-5 h-5 text-slate-400 hover:text-slate-700" /></button>
+                <button type="button" aria-label="Close" onClick={() => setTransferTarget(null)}><X className="w-5 h-5 text-slate-400 hover:text-slate-700" /></button>
               </div>
             </CardHeader>
             <CardContent className="space-y-4">
@@ -792,19 +884,21 @@ const SiteDetail = () => {
                 <p className="text-slate-500">From: {site?.site_name}</p>
               </div>
               <div className="space-y-1">
-                <Label>Search Destination Site</Label>
-                <Input placeholder="Site name..." value={siteSearch} onChange={e => setSiteSearch(e.target.value)} />
+                <Label htmlFor="transfer-search">Search Destination Site</Label>
+                <Input id="transfer-search" placeholder="Site name..." value={siteSearch} onChange={e => setSiteSearch(e.target.value)} />
               </div>
               <div className="border rounded-lg overflow-hidden">
-                {allSitesQuery.isLoading ? (
+                {transferSitesQuery.isPending ? (
                   <div className="flex justify-center py-4"><Loader2 className="w-4 h-4 animate-spin" /></div>
-                ) : !filteredSites.length ? (
+                ) : transferSitesQuery.isError ? (
+                  <p role="alert" className="text-sm text-red-600 text-center py-4">{formatApiError(transferSitesQuery.error, 'Failed to load sites')}</p>
+                ) : !transferSites.length ? (
                   <p className="text-sm text-slate-500 text-center py-4">No sites found</p>
                 ) : (
-                  <div className="divide-y divide-slate-100 max-h-44 overflow-y-auto">
-                    {filteredSites.map(s => (
-                      <button key={s.id} type="button" onClick={() => setTransferForm(f => ({ ...f, to_site_id: s.id }))}
-                        className={`w-full text-left px-4 py-2.5 hover:bg-slate-50 text-sm ${transferForm.to_site_id === s.id ? 'bg-blue-50 border-l-2 border-blue-500' : ''}`}>
+                  <div className={cn('divide-y divide-slate-100 max-h-44 overflow-y-auto', transferSitesQuery.isPlaceholderData && 'opacity-60')}>
+                    {transferSites.map(s => (
+                      <button key={s.id} type="button" aria-pressed={transferForm.to_site?.id === s.id} onClick={() => { setTransferForm(f => ({ ...f, to_site: s })); setFormError(''); }}
+                        className={`w-full text-left px-4 py-2.5 hover:bg-slate-50 text-sm ${transferForm.to_site?.id === s.id ? 'bg-blue-50 border-l-2 border-blue-500' : ''}`}>
                         <span className="font-medium text-slate-900">{s.site_name}</span>
                         {s.zone_name && <span className="text-slate-500 ml-2 text-xs">({s.zone_name})</span>}
                       </button>
@@ -812,22 +906,20 @@ const SiteDetail = () => {
                   </div>
                 )}
               </div>
+              {transferSitesQuery.data?.total > transferSitesQuery.data?.data.length && <p className="text-xs text-slate-500">Showing the first {transferSitesQuery.data.data.length} of {transferSitesQuery.data.total} sites. Search to find others.</p>}
+              {transferForm.to_site && <p className="text-sm text-slate-700">To: <span className="font-medium">{transferForm.to_site.site_name}</span></p>}
               <div className="space-y-1">
-                <Label>Transfer Date *</Label>
-                <Input type="date" value={transferForm.transfer_date} onChange={e => setTransferForm(f => ({ ...f, transfer_date: e.target.value }))} />
+                <Label htmlFor="transfer-date">Transfer Date * (first day at the new site)</Label>
+                <Input id="transfer-date" type="date" min={transferTarget.start_date} value={transferForm.transfer_date} onChange={e => { setTransferForm(f => ({ ...f, transfer_date: e.target.value })); setFormError(''); }} />
               </div>
               <div className="space-y-1">
-                <Label>Reason *</Label>
-                <Input value={transferForm.reason} onChange={e => setTransferForm(f => ({ ...f, reason: e.target.value }))} placeholder="Reason for transfer" />
+                <Label htmlFor="transfer-reason">Reason *</Label>
+                <Input id="transfer-reason" value={transferForm.reason} onChange={e => { setTransferForm(f => ({ ...f, reason: e.target.value })); setFormError(''); }} placeholder="Reason for transfer" />
               </div>
+              {formError && <p role="alert" className="rounded-md border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-700">{formError}</p>}
               <div className="flex gap-2 pt-1">
                 <PermissionGate module="sites" action="edit"><Button className="bg-[#0F172A] hover:bg-slate-800" disabled={transferMutation.isPending}
-                  onClick={() => {
-                    if (!transferForm.to_site_id) { toast.error('Select a destination site'); return; }
-                    if (!transferForm.transfer_date) { toast.error('Transfer date is required'); return; }
-                    if (!transferForm.reason.trim()) { toast.error('Reason is required'); return; }
-                    transferMutation.mutate({ empId: transferTarget.employee_id, payload: transferForm });
-                  }}>
+                  onClick={submitTransfer}>
                   {transferMutation.isPending ? <Loader2 className="w-4 h-4 animate-spin mr-2" /> : <ArrowRightLeft className="w-4 h-4 mr-2" />}Transfer
                 </Button></PermissionGate>
                 <PermissionGate module="sites" action="edit"><Button variant="outline" onClick={() => setTransferTarget(null)}>Cancel</Button></PermissionGate>
@@ -840,15 +932,27 @@ const SiteDetail = () => {
       {/* Remove Confirm */}
       {removeTarget && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">
-          <Card className="w-full max-w-sm">
-            <CardHeader className="pb-3"><CardTitle className="text-base">Remove Guard from Site</CardTitle></CardHeader>
+          <Card className="max-h-[calc(100vh-2rem)] w-full max-w-sm overflow-y-auto" role="dialog" aria-modal="true" aria-label="Remove guard">
+            <CardHeader className="pb-3"><CardTitle className="text-base">{removeUpcoming ? 'Cancel Allocation' : 'Remove Guard from Site'}</CardTitle></CardHeader>
             <CardContent className="space-y-4">
-              <p className="text-sm text-slate-600">Remove <span className="font-medium">{removeTarget.employee_name}</span> from <span className="font-medium">{site?.site_name}</span>? They will be set back to available.</p>
+              {removeUpcoming ? (
+                <p className="text-sm text-slate-600"><span className="font-medium">{removeTarget.employee_name}</span> has not started at <span className="font-medium">{site?.site_name}</span> yet (starts {dateLabel(removeTarget.start_date, true)}). The allocation will be cancelled.</p>
+              ) : (
+                <>
+                  <p className="text-sm text-slate-600">Remove <span className="font-medium">{removeTarget.employee_name}</span> from <span className="font-medium">{site?.site_name}</span>?</p>
+                  <div className="space-y-1">
+                    <Label htmlFor="remove-last-day">Last day on site (optional)</Label>
+                    <Input id="remove-last-day" type="date" min={removeTarget.start_date} value={lastDay} onChange={e => { setLastDay(e.target.value); setFormError(''); }} />
+                    <p className="text-xs text-slate-500">{lastDay > today ? `They stay at this site until ${dateLabel(lastDay, true)}.` : 'Leave empty to remove them today.'}</p>
+                  </div>
+                </>
+              )}
+              {formError && <p role="alert" className="rounded-md border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-700">{formError}</p>}
               <div className="flex gap-2">
-                <PermissionGate module="sites" action="edit"><Button variant="outline" className="text-red-600 hover:text-red-700 hover:bg-red-50 border-red-200" disabled={removeMutation.isPending} onClick={() => removeMutation.mutate(removeTarget.employee_id)}>
-                  {removeMutation.isPending ? <Loader2 className="w-4 h-4 animate-spin mr-2" /> : <UserMinus className="w-4 h-4 mr-2" />}Remove
+                <PermissionGate module="sites" action="edit"><Button variant="outline" className="text-red-600 hover:text-red-700 hover:bg-red-50 border-red-200" disabled={removeMutation.isPending} onClick={submitRemove}>
+                  {removeMutation.isPending ? <Loader2 className="w-4 h-4 animate-spin mr-2" /> : <UserMinus className="w-4 h-4 mr-2" />}{removeUpcoming ? 'Cancel allocation' : 'Remove'}
                 </Button></PermissionGate>
-                <PermissionGate module="sites" action="edit"><Button variant="outline" onClick={() => setRemoveTarget(null)}>Cancel</Button></PermissionGate>
+                <PermissionGate module="sites" action="edit"><Button variant="outline" onClick={() => setRemoveTarget(null)}>{removeUpcoming ? 'Keep' : 'Cancel'}</Button></PermissionGate>
               </div>
             </CardContent>
           </Card>

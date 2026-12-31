@@ -1,5 +1,5 @@
 ---
-last_updated: 2026-11-03
+last_updated: 2026-12-31
 status: curated from code and docs/BUSINESS_RULES.md; no Swahili terms exist in the code (UI is English)
 ---
 
@@ -33,7 +33,8 @@ Full module-by-module rules: [BUSINESS_RULES.md](BUSINESS_RULES.md). Role matrix
 - Roles: `admin`/`director`/`hr` full access; `zone_manager` zone-scoped; user management admin/director only;
   site deactivation approval admin/director (+ legacy manager); contract extension admin/hr/zone_manager.
 - Contract create expires the previous active one; terminate needs a reason ≥ 20 chars; patch only salary/notes on active.
-- Allocation: not to inactive sites; one active allocation per guard; zone manager needs the site's zone (both zones for transfer).
+- Allocation: not to inactive or pending-deactivation sites; one active allocation per guard; `end_date` is the last day (inclusive) and
+  the next allocation may start on it; transfer ends the old site the day before; future changes apply on their date; zone manager needs the site's zone (both zones for transfer).
 - Only active/rehired employees can be issued assets or offboarded.
 - Payroll prefills salary from the active contract. Invoice/payroll status changes are UI-enforced only (KI-35).
 - Gaps people assume are rules: region matching on allocation, approvals for contract extension/payroll, scheduled

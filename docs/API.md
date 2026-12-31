@@ -1,5 +1,5 @@
 ---
-last_updated: 2026-12-16
+last_updated: 2026-12-31
 generated_by: codebase analysis
 status: auto-generated — keep in sync when making changes
 ---
@@ -261,7 +261,7 @@ POST /api/employees
 
 GET /api/employees
   Auth: any — 🔒 zone-scoped (employees whose region is in the ZM's zones)
-  Params: `page=1`, `page_size=50 (≤500)`, `search` (first/last name, employee_id, guard_no, phone_1), `status_filter` (EmploymentStatus) or `status_in` (comma list), `availability_status`, `region_id` or `zone_id`, `kit_status` (complete | incomplete | missing_required), `completion_status` (complete=100 | nearly_complete=75–99 | incomplete<75), `sort_by` (`completion_percent` only), `sort_order` (asc|desc), `employee_type` (guard | staff | all, default all), `include_inactive` (bool; admin/director/hr only, else 403). Default list = active+rehired only
+  Params: `page=1`, `page_size=50 (≤500)`, `search` (first/last name, employee_id, guard_no, phone_1), `status_filter` (EmploymentStatus) or `status_in` (comma list), `availability_status`, `region_id` or `zone_id`, `kit_status` (complete | incomplete | missing_required), `completion_status` (complete=100 | nearly_complete=75–99 | incomplete<75), `sort_by` (`completion_percent` only), `sort_order` (asc|desc), `employee_type` (guard | staff | all, default all), `on_leave` (bool: true = approved leave started and not returned, including overdue returns; false = everyone else; added 2026-12-17), `include_inactive` (bool; admin/director/hr only, else 403). Default list = active+rehired only
   Returns: `{employees: [EmployeeResponse], total, page, page_size, total_pages, counts: {total_active, active_guards, active_staff, unallocated_guards, former_total}}`
   `counts` covers active + rehired employees within the caller's zone scope and ignores every other filter (so tabs/summary cards stay stable); `unallocated_guards` = active guards with `availability_status = available`.
   Business rules: loads **all** matching rows, computes 8-section completion for all of them, filters/sorts in Python, then slices the page. Kit filter only applies if the org has kit items.
@@ -492,7 +492,7 @@ POST /api/sites/{site_id}/request-deactivation
 POST /api/sites/{site_id}/approve-deactivation
   Auth: admin, director, manager
   Returns: SiteResponse
-  Business rules: must be `pending_approval`; site → `inactive`, `deactivation_status=approved`, approver + timestamp; **ends all active allocations** (end_date today) and sets those employees `available`, `current_site_id=null`; notifies requester (`site_deactivation_approved`).
+  Business rules: must be `pending_approval`; site → `inactive`, `deactivation_status=approved`, approver + timestamp; **ends all open allocations** (end_date today; not-yet-started ones `cancelled`) and releases the guards at this site; notifies requester (`site_deactivation_approved`).
 
 POST /api/sites/{site_id}/reject-deactivation
   Auth: admin, director, manager
@@ -560,28 +560,29 @@ Base: `/api/allocations` · File: `backend/routers/allocations.py`
 AllocationResponse: `{id, employee_id, employee_name, guard_no, phone, photo_url, site_id, site_name, zone_id, zone_name, start_date, end_date, status, notes, created_at}`
 
 GET /api/allocations/available-guards
-  Auth: any (not zone-scoped)
-  Params: `zone_id`, `region_id`, `search`
+  Auth: admin/director/hr; zone_manager 🔒 (guards in their zones); others 403
+  Params: `zone_id`, `region_id`, `search`, `start_date` (default Tanzania today), `end_date` (default open-ended)
   Returns: `[{id, employee_id, guard_no, first_name, last_name, phone_1, region_name, zone_name}]`
-  Business rules: `availability_status == available` only — **employment_status is not checked**, so offboarded employees (set to `available` on offboard) appear here.
+  Business rules: exactly the guards `allocate` would accept from `start_date`. With `end_date` (relief-cover search) leave anywhere in the window also excludes the guard.
 
 POST /api/allocations/sites/{site_id}/allocate
   Auth: any; 🔒 non-full-access roles must be assigned to the site's zone (sites without a zone → 403)
   Body: `{employee_id, start_date, notes?}`
   Returns: AllocationResponse
-  Business rules: site not `inactive` (400); employee not already `allocated` (400); creates active allocation with the site's zone snapshot; employee → `allocated`, `current_site_id=site`. No region-match or employment-status check.
+  Business rules: 400 when: site `inactive` or deactivation pending; not an active guard ("Only active guards can be allocated"); an allocation overlaps (starting on another's `end_date` is allowed); leave covers `start_date` (later leave is fine); reserved as a reliever on or after `start_date`. Creates an active allocation with the site's zone snapshot. The employee becomes `allocated` at the site only from `start_date`. No region-match check.
 
 POST /api/allocations/employees/{employee_id}/transfer
   Auth: any; 🔒 non-full-access roles must manage both the source and destination zones
   Body: `{to_site_id, transfer_date, reason}`
   Returns: `{id, employee_id, employee_name, from_site_id, from_site_name, to_site_id, to_site_name, transfer_date, reason, status, created_at}`
-  Business rules: employee must be `allocated` with a current site; ends current allocation (end_date = transfer_date), creates new active allocation, writes `guard_transfers` row (`completed`). Destination inactive status is not checked.
+  Business rules: needs one active allocation (400 if none; **409 "Allocation data conflict"** if more than one). 400 when: destination not `active`, awaiting deactivation, or the same site; `transfer_date` before the current start; relief cover for the guard's leave is booked at the old site on or after `transfer_date`; the guard is reserved as a reliever. Old allocation ends `transfer_date − 1` (`cancelled` if that is before its start); new active allocation from `transfer_date`; writes `guard_transfers` (`completed`). A future date changes the current site only on that date.
 
 DELETE /api/allocations/sites/{site_id}/allocations/{employee_id}
-  Auth: any; 🔒 as allocate
-  Returns: `{message: "Guard removed from site"}` — ends active allocation (today), employee → `available`, `current_site_id=null`.
+  Auth: admin/director/hr/zone_manager (🔒 as allocate); others 403
+  Params: `end_date?` = last day at the site (default Tanzania today; ≥ start else 400; may be in the future). Same param on the `/api/sites/{site_id}/allocations/{allocation_id}` alias.
+  Returns: `{message: "Guard removed from site"}`. 404 if there is no active allocation at this site (employee untouched). Without `end_date`, an allocation that has not started is `cancelled`. The employee is released at once for a past/today date, otherwise after `end_date`.
 
-GET /api/allocations/sites/{site_id}/guards → `[AllocationResponse]` active allocations (start_date asc)
+GET /api/allocations/sites/{site_id}/guards → `[AllocationResponse]` guards at the site today, including one with a scheduled last day and excluding one who has not started (start_date asc). `include_upcoming=true` also lists active allocations that start later (ignored for site managers)
 GET /api/allocations/employees/{employee_id}/history → `[AllocationResponse]` all allocations (start_date desc)
 GET /api/allocations/employees/{employee_id}/transfers → `[TransferResponse]` (transfer_date desc)
 GET /api/allocations/zones/{zone_id}/overview → `[{site_id, site_name, client_name, allocated_count, guards: [AllocationResponse]}]` for all sites in the zone's regions.
@@ -1025,7 +1026,7 @@ Requests and cover are for active/rehired employees of type `guard` only.
 | GET /leave-requests/{id}/relievers | Cover records, with their original date ranges |
 | POST /leave-requests/{id}/relievers | Scoped request roles; body {reliever_employee_id, site_id, start_date, end_date} |
 | DELETE /leave-requests/{id}/relievers/{id} | Remove pending or future cover; historical approved cover cannot be deleted |
-| GET /allocations/available-guards | Also accepts start_date/end_date; excludes overlapping leave, allocations and relief reservations; region_id selects the site's region |
+| GET /allocations/available-guards | Same checks as allocate; with end_date, also excludes leave anywhere in the window (relief-cover search) |
 | GET /allocations/sites/{id}/duty-roster | on_date defaults to Tanzania today; excludes leave and includes effective relief cover; site managers may read only assigned sites |
 
 Type bodies: name, days_allowed?, cycle_months?, pay_rule (full/half/unpaid/tiered, default full),
@@ -1039,7 +1040,7 @@ Sick leave requires a document at submission and approval.
 Employee list/detail/write responses add `on_leave`, `overdue_return`, and `display_status`.
 `display_status` is on_leave during approved leave covering today, otherwise employment_status.
 The stored employment_status is preserved; direct writes of on_leave are rejected. Existing legacy
-on_leave values are not silently migrated. Frontend adoption of these new fields is deferred.
+on_leave values are not silently migrated. The frontend shows these fields on the employee list/page (guard leave UI part 2, 2026-12-17).
 
 No balance endpoint, accrual, entitlement limit warning, or payroll adjustment is implemented.
 

@@ -1,5 +1,5 @@
 ---
-last_updated: 2026-11-06
+last_updated: 2026-12-31
 status: PROVISIONAL. Derived from the code analysis; the owner has not yet given priorities. Sizes: S (hours), M (days), L (week+).
 ---
 
@@ -20,7 +20,7 @@ When the owner sets priorities, reorder this file; `/next-improvement` follows i
 | # | Item | Size | Refs |
 |---|---|---|---|
 | 5 | Bulk payroll duplicate `payroll_id` (flush) | S | KI-03 |
-| 6 | Exclude former employees from allocation lists and allocate | S | KI-08 |
+| 6 | ~~Exclude former employees from allocation lists and allocate~~ Done 2026-12-31 | S | KI-08 |
 | 7 | Unique-safe ID generation (DB sequences or unique constraints + retry) | M | KI-04 |
 | 8 | Create employment period on employee create | S | KI-10 |
 | 9 | Retire legacy contract endpoints that bypass the lifecycle | S | KI-05 |

@@ -88,3 +88,45 @@ export async function saveRequestAndCover({ savedRequest, payload, cover, create
   if (cover) await assign(request.id, cover);
   return request;
 }
+
+// ---- Part 2: leave state on other pages (employee, site, pickers, daily log, offboarding) ----
+const OPEN = ['pending', 'approved'];
+const byStart = (a, b) => a.start_date.localeCompare(b.start_date);
+// Approved leave the guard has started and not returned from (on leave or overdue), as of `today`.
+export function currentLeave(rows, employeeId, today) {
+  const row = (rows || []).filter(r => r.employee_id === employeeId && r.status === 'approved' && !r.actual_return_date && r.start_date <= today).sort(byStart).pop();
+  return row ? { request: row, overdue: row.end_date < today } : null;
+}
+// Leave covering a specific calendar day (daily log dates may be in the past); mirrors the server duty roster.
+export function leaveOn(rows, employeeId, day) {
+  return (rows || []).find(r => r.employee_id === employeeId && ['approved', 'completed'].includes(r.status)
+    && r.start_date <= day && r.end_date >= day && (!r.actual_return_date || r.actual_return_date > day)) || null;
+}
+export function leaveStateLabel(state) {
+  if (!state) return '';
+  return state.overdue ? `Return overdue · leave ended ${dateLabel(state.request.end_date)}` : `On leave until ${dateLabel(state.request.end_date)}`;
+}
+// Leave next to an allocation starting on `startDate`: { blocked, label }. Like the server, only pending/approved leave
+// covering that day blocks it; later or overdue leave is just worth knowing.
+export function allocationLeave(rows, employeeId, startDate) {
+  const open = (rows || []).filter(r => r.employee_id === employeeId && OPEN.includes(r.status)).sort(byStart);
+  const covering = open.find(r => r.start_date <= startDate && r.end_date >= startDate);
+  if (covering) return { blocked: true, label: `${covering.status === 'pending' ? 'Leave requested' : 'On leave'} until ${dateLabel(covering.end_date)}` };
+  const next = open.find(r => r.start_date > startDate);
+  if (next) return { blocked: false, label: `Leave ${next.status === 'pending' ? 'requested' : 'booked'} from ${dateLabel(next.start_date)}` };
+  return { blocked: false, label: open.some(r => r.status === 'approved' && !r.actual_return_date) ? 'Return overdue' : '' };
+}
+// Offboarding cancels pending/approved leave starting after the last working day; leave already running is kept.
+export function leaveCancelledByOffboarding(rows, employeeId, lastDay) {
+  if (!validDay(lastDay)) return [];
+  return (rows || []).filter(r => r.employee_id === employeeId && OPEN.includes(r.status) && r.start_date > lastDay).sort(byStart);
+}
+// Daily log rows: the date's duty roster is submittable; permanently allocated guards missing from it are locked.
+export function splitRoster(siteGuards, roster, leaveRows, day) {
+  const allocated = new Set((siteGuards || []).map(g => g.employee_id));
+  const onDuty = new Set((roster || []).map(g => g.id));
+  return {
+    rows: (roster || []).map(g => ({ employee_id: g.id, employee_name: [g.first_name, g.last_name].filter(Boolean).join(' '), guard_no: g.guard_no, reliever: !allocated.has(g.id) })),
+    locked: (siteGuards || []).filter(g => !onDuty.has(g.employee_id)).map(g => ({ employee_id: g.employee_id, employee_name: g.employee_name, guard_no: g.guard_no, leave: leaveOn(leaveRows, g.employee_id, day) })),
+  };
+}

@@ -14,6 +14,7 @@ import { Field, Choice, ErrorState, GuardSummary, CoverSummary, StatusBadge, pri
 import LeaveCalendar from '@/components/leave/LeaveCalendar';
 import LeaveRequestDrawer from '@/components/leave/LeaveRequestDrawer';
 import LeaveDetailsDrawer from '@/components/leave/LeaveDetailsDrawer';
+import { invalidateLeave } from '@/components/leave/useLeave';
 
 const DEFAULTS = { search: '', status: 'all', type: 'all', zone: 'all', site: 'all', summary: '', tab: 'requests', month: '', page: '1' };
 const CARDS = [
@@ -43,7 +44,7 @@ export default function LeavePage() {
   const [selected, setSelected] = useState(null);
   useEffect(() => { const timer = setInterval(() => setToday(tanzaniaToday()), 60_000); return () => clearInterval(timer); }, []);
   const contextQuery = useQuery({ queryKey: ['leave-context', user?.org_id, user?.role], queryFn: () => leaveService.context(user.role), enabled: allowed, staleTime: 60_000, refetchOnWindowFocus: true });
-  const requestsQuery = useQuery({ queryKey: ['leave-requests', user?.org_id, user?.role], queryFn: leaveService.listAll, enabled: allowed, staleTime: 30_000, refetchOnWindowFocus: true });
+  const requestsQuery = useQuery({ queryKey: ['leave-requests', user?.org_id, user?.role], queryFn: () => leaveService.listAll(), enabled: allowed, staleTime: 30_000, refetchOnWindowFocus: true });
   const context = contextQuery.data;
   const loading = contextQuery.isPending || requestsQuery.isPending;
   const failed = contextQuery.isError || requestsQuery.isError;
@@ -65,9 +66,7 @@ export default function LeavePage() {
   const activeFilter = Object.keys(DEFAULTS).filter(key => !['page', 'tab', 'month'].includes(key)).some(key => filters[key] !== DEFAULTS[key]);
   const clear = () => setFilters({ search: '', status: 'all', type: 'all', zone: 'all', site: 'all', summary: '', page: '1' });
   const refresh = () => { contextQuery.refetch(); requestsQuery.refetch(); client.invalidateQueries({ queryKey: ['leave-relievers'] }); };
-  const invalidate = () => {
-    ['leave-requests', 'leave-context', 'leave-request', 'leave-relievers', 'leave-available-guards', 'employees', 'employee', 'allocations', 'available-guards', 'daily-logs'].forEach(key => client.invalidateQueries({ queryKey: [key] }));
-  };
+  const invalidate = () => invalidateLeave(client);
   if (!allowed) return <Navigate to="/dashboard" replace />;
   const availableZones = context ? context.zones.filter(zone => user.role !== 'zone_manager' || context.employees.some(employee => context.regions.some(region => region.id === employee.region_id && region.zone_id === zone.id))) : [];
   const availableSites = context?.sites.filter(site => filters.zone === 'all' || context.regions.some(region => region.id === site.region_id && region.zone_id === filters.zone)) || [];

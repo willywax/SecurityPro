@@ -1,5 +1,5 @@
 ---
-last_updated: 2026-12-16
+last_updated: 2026-12-31
 generated_by: codebase analysis
 status: auto-generated — keep in sync when making changes
 ---
@@ -319,7 +319,7 @@ There is no `usePermission` hook; role checks are inline (`user?.role === 'zone_
 | `ClientList` | `/clients` | Paginated table (10/page), search, status filter | `GET /clients` | RQ + URL filters |
 | `ClientDetail` | `/clients/new`, `/clients/:id` | View/edit client; sites table with summary counts and "Add Site" (`/sites/new?client_id=`) | `GET /clients/:id`, `GET /clients/:id/sites`, `POST/PUT/DELETE /clients` | RQ + local form |
 | `SiteList` | `/sites` | Paginated table; filters search/client/status/zone→region | `GET /sites`, `GET /clients`, `GET /zones`, `GET /regions` | RQ + URL filters |
-| `SiteDetail` | `/sites/new`, `/sites/:id` | Site form (client combobox listing up to 100 clients on open, with server search, region select), tabs: info, guards (assign/transfer/remove), daily-logs; deactivation request/approve/reject/reactivate banners & modals | `GET /sites/:id`, `GET /clients?search`, `GET /regions`, `GET /allocations/sites/:id/guards`, `GET /allocations/available-guards`, `GET /sites?page_size=200`, `GET /daily-logs/sites/:id`, site + allocation mutations | RQ + local |
+| `SiteDetail` | `/sites/new`, `/sites/:id` | Site form (client combobox listing up to 100 clients on open, with server search, region select), tabs: info, guards (assign/transfer/remove), daily-logs; deactivation request/approve/reject/reactivate banners & modals | `GET /sites/:id`, `GET /clients?search`, `GET /regions`, `GET /allocations/sites/:id/guards`, `GET /allocations/available-guards`, `GET /sites?search&status_filter=active`, `GET /daily-logs/sites/:id`, site + allocation mutations | RQ + local |
 | `StorePage` | `/store` | Legacy: oldest store info + summary totals; edit form | `GET/PATCH /store` | RQ |
 | `StoresPage` | `/stores` | Stores table (region + code, tracked-unit count, status); add/edit form with region select (taken regions and a second central store are disabled). Write actions only for admin/director/hr; ZM sees only stores of their zones | `GET/POST /stores`, `PATCH /stores/:id`, `GET /regions` | RQ (`['stores']`) + local |
 | `InventoryList` | `/inventory` | Items table with counts/value; filter by type/status; "Add" hidden for ZM; "Individual · CODE" badge on individually tracked items (their numbers are derived from the units' statuses; store totals still exclude units, KI-49) | `GET /inventory`, `GET /asset-types` | RQ + URL filters |
@@ -456,6 +456,54 @@ The browser suite intercepts all API requests with synthetic fixtures and perfor
 writes. It checks Zone Manager and HR at 375, 768 and 1440 pixels; screenshots and the report go to
 ignored `frontend/test-results/leave/`. These checks supplement, rather than replace, live integration
 validation against the documented API.
+
+### Guard leave on other pages (part 2, 2026-12-17)
+
+Shared code: `components/leave/useLeave.js` (query hooks, `invalidateLeave` key list, Tanzania today),
+`components/leave/EmployeeLeave.jsx` (banner, Leave tab, offboarding warning), `components/leave/SiteLeave.jsx`
+(site guard cover line, picker helpers), helpers `currentLeave`, `leaveOn`, `allocationLeave`, `leaveCancelledByOffboarding`,
+`splitRoster` in `utils/leave.js`. `LeaveRequestDrawer` takes `defaultEmployeeId`; `LeaveDetailsDrawer` takes `initialMode`
+(`return` | `reliever`). Leave queries run only for admin/director/hr/zone_manager; site managers see server flags only.
+
+- Employee list: "On leave" (amber) / "Overdue return" (red) badge next to the status; Status filter option "On leave" sends
+  `on_leave=true` (includes overdue returns).
+- Employee page: banner "On leave until 12 Jan · Reliever: {name}" (red "Return overdue · leave ended …" when overdue);
+  Confirm return for admin/director/hr opens the details drawer on the return form. Guards get a Leave tab (history, Request leave
+  with the guard prefilled). Offboarding step 1 and the confirm step list leave starting after the last working date
+  (cancelled by the server) and note that future relief cover is released.
+- Site page, Guards tab: guards on leave stay listed, muted, with "Reliever: {name} · dates" or amber "Uncovered" + Assign reliever
+  (not offered once overdue). Booked, requested or overdue leave shows as a note. Transfer stays available: the server refuses it only when
+  relief cover is booked at the site, and the reason shows in the dialog.
+- Site Assign Guard picker: guards on leave on the chosen start date (`on_leave=true` list) are shown disabled ("On leave until 22 Dec");
+  guards with later leave can be chosen and carry a note ("Leave booked from 28 Dec").
+- Daily log submit: rows come from `GET /allocations/sites/{id}/duty-roster` for the log date (relievers marked "Reliever").
+  Allocated guards missing from the roster are locked rows ("On leave until …", or "Not on duty this date" when no leave record
+  is visible, e.g. for site managers): not submitted, not counted, no absence. For an existing log the saved rows are trimmed to
+  the roster and new roster guards (relievers) are added for the unsaved shift. Rows reset when site or date changes; Save waits
+  for the roster and existing-log check. Offboarding and site allocate/transfer/remove invalidate the leave, `duty-roster` and
+  `site-guards` keys.
+
+Checks: `node --test src/utils/leave.test.mjs`; browser: `python tests/leave_part2_browser.py` (same setup as below;
+four guards per page: no leave, covered, uncovered, overdue; hr and zone_manager; output in `test-results/leave-part2/`).
+
+### Guard allocation UI (2026-12-31)
+
+`SiteDetail` (Guards tab) and `AllocationsPage`. "Today" and all date defaults use `localToday()` (`utils/localDate.js`, Africa/Dar_es_Salaam);
+`hooks/useDebounce.js` delays searches by 300 ms.
+
+- Below 640 px guard number, phone and start date move under the name and the actions stack. Guard rows show the start date, "Starts 5 Jan" for future allocations (`getSiteGuards(id, { include_upcoming: true })`, not for site
+  managers) and "Last day …" for a scheduled removal (no actions). Upcoming rows offer Cancel instead of Remove. The deactivation warning counts only
+  guards at the site today.
+- Assign: the picker sends `start_date` and refetches when it changes; guards from the site's region and zone come first under a label, each with
+  region and zone.
+- Transfer: destinations come from `GET /sites` with server search and `status_filter=active` (50 at a time), without the current site or sites awaiting
+  deactivation; the earliest date is the allocation's start. (The old list asked for `page_size=200`, which the API rejects with 422.)
+- Remove: optional "Last day on site"; empty = today.
+- Validation and server errors show inside the open dialog (`role="alert"`) and keep the selection.
+- After a change `refreshAllocations` invalidates the site, the destination site, `available-guards`, `allocations`, `employees`, `employee`, `duty-roster`
+  and `site-guards`, and **removes** their inactive cached copies: with `refetchOnMount: false`, invalidating alone leaves unopened pages stale.
+
+Browser check against a live local backend (steps in the file): `python tests/allocations_browser.py` (zone manager at 375 px, admin at 1440 px).
 
 ## Bulk SMS UI (Part 2, 2026-12-16)
 

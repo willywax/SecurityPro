@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { toast } from 'sonner';
 import { CalendarDays, Loader2, Paperclip } from 'lucide-react';
@@ -29,7 +29,7 @@ export function RelieverPicker({ id = 'reliever', employee, site, start, end, va
   </Field>;
 }
 
-export default function LeaveRequestDrawer({ open, onOpenChange, context, onSaved, onCreated }) {
+export default function LeaveRequestDrawer({ open, onOpenChange, context, onSaved, onCreated, defaultEmployeeId }) {
   const blank = { employee_id: '', leave_type_id: '', start_date: '', end_date: '', reason: '', document_url: '', reliever_employee_id: '' };
   const [form, setForm] = useState(blank);
   const [file, setFile] = useState(null);
@@ -38,6 +38,10 @@ export default function LeaveRequestDrawer({ open, onOpenChange, context, onSave
   const savedRef = useRef(null);
   const uploadedRef = useRef(null);
   const formRef = useRef(null);
+  // Opened from an employee page: prefill that guard (still editable) unless a request is mid-save.
+  useEffect(() => {
+    if (open && defaultEmployeeId && !savedRef.current) setForm(current => current.employee_id ? current : { ...current, employee_id: defaultEmployeeId });
+  }, [open, defaultEmployeeId]);
   const employee = context.employees.find(row => row.id === form.employee_id);
   const site = context.sites.find(row => row.id === employee?.current_site_id);
   const type = context.types.find(row => row.id === form.leave_type_id);

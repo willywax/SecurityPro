@@ -1,5 +1,5 @@
 """Shared date-aware leave checks; no entitlement or payroll calculations."""
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 from fastapi import HTTPException
 from sqlalchemy import select, or_, update, delete
@@ -7,7 +7,7 @@ from sqlalchemy.dialects.postgresql import insert
 from models.leave import LeaveType, LeaveRequest, LeaveReliever
 from models.employee import Employee
 from models.allocation import EmployeeSiteAllocation
-from models.enums import ACTIVE_EMPLOYMENT_STATUSES, EmployeeType
+from models.enums import ACTIVE_EMPLOYMENT_STATUSES, AvailabilityStatus, EmployeeType
 
 LEAVE_SEEDS = [
     dict(name="Annual", days_allowed=28, cycle_months=12, pay_rule="full"),
@@ -84,18 +84,143 @@ async def ensure_free(db, org_id, employee_id, start, end, *, allocations=False,
     if (await db.execute(cover.limit(1))).first():
         raise HTTPException(400, "Guard already has relief cover for these dates")
     if allocations:
-        allocation = select(EmployeeSiteAllocation.id).where(
-            EmployeeSiteAllocation.org_id == org_id, EmployeeSiteAllocation.employee_id == employee_id,
-            EmployeeSiteAllocation.start_date <= end,
-            or_(EmployeeSiteAllocation.end_date.is_(None), EmployeeSiteAllocation.end_date >= start),
-        )
-        if (await db.execute(allocation.limit(1))).first():
+        if await allocation_conflicts(db, org_id, employee_id, start, end):
             raise HTTPException(400, "Reliever is allocated during these dates")
 
 
-def require_guard(employee):
+def require_guard(employee, message="Leave and relief cover require an active guard"):
     if employee.employment_status not in ACTIVE_EMPLOYMENT_STATUSES or employee.employee_type != EmployeeType.GUARD:
-        raise HTTPException(400, "Leave and relief cover require an active guard")
+        raise HTTPException(400, message)
+
+
+# ---------- Site allocations. end_date is the last day at the site (inclusive). ----------
+
+async def allocation_conflicts(db, org_id, employee_ids, start, end=None):
+    """Allocation rows clashing with a new period from start to end (None = open-ended), for one or many employees.
+
+    A new period may start on another allocation's end_date (handover day).
+    """
+    ids = list(employee_ids) if isinstance(employee_ids, (list, set, tuple)) else [employee_ids]
+    if not ids:
+        return []
+    query = select(EmployeeSiteAllocation).where(
+        EmployeeSiteAllocation.org_id == org_id, EmployeeSiteAllocation.employee_id.in_(ids),
+        EmployeeSiteAllocation.status != "cancelled",
+        or_(EmployeeSiteAllocation.end_date.is_(None), EmployeeSiteAllocation.end_date > start),
+    )
+    if end is not None:
+        query = query.where(EmployeeSiteAllocation.start_date <= end)
+    return (await db.execute(query.order_by(EmployeeSiteAllocation.start_date))).scalars().all()
+
+
+async def allocation_blockers(db, org_id, employee_ids, start, end=None):
+    """{employee_id: reason} for guards who cannot take a period; shared by the guard picker and allocate.
+
+    Open-ended (permanent allocation): only leave covering the start date blocks, later leave does not.
+    With an end (relief-cover search): leave anywhere in the window blocks. Relief reservations always block.
+    """
+    ids = list(employee_ids)
+    if not ids:
+        return {}
+    last = end or date.max
+    reasons = {}
+    for cover in (await db.execute(cover_query(org_id, start, last).where(
+        LeaveReliever.reliever_employee_id.in_(ids),
+    ))).scalars().all():
+        reasons[cover.reliever_employee_id] = "Guard already has relief cover for these dates"
+    for employee_id in (await db.execute(select(LeaveRequest.employee_id).where(
+        LeaveRequest.org_id == org_id, LeaveRequest.employee_id.in_(ids),
+        LeaveRequest.status.in_(("pending", "approved")),
+        LeaveRequest.start_date <= (end or start), LeaveRequest.end_date >= start,
+    ))).scalars().all():
+        reasons[employee_id] = "Guard has overlapping pending or approved leave"
+    for row in await allocation_conflicts(db, org_id, ids, start, end):
+        reasons[row.employee_id] = (
+            "Guard is already allocated to a site" if row.end_date is None
+            else f"Guard is allocated to a site until {row.end_date}")
+    return reasons
+
+
+def close_allocation(row, last_day):
+    """End an allocation on last_day; one that would end before it starts never happened, so it is cancelled."""
+    if last_day < row.start_date:
+        row.status, row.end_date = "cancelled", row.start_date - timedelta(days=1)
+    else:
+        row.status, row.end_date = "ended", last_day
+
+
+def open_allocations(today):
+    """Rows still to be closed when a guard or site leaves: active ones and those scheduled to end later."""
+    return or_(EmployeeSiteAllocation.status == "active",
+               (EmployeeSiteAllocation.status == "ended") & (EmployeeSiteAllocation.end_date > today))
+
+
+async def current_allocations(db, org_id, employees, today=None):
+    """{employee_id: allocation} for the site each employee is at today, from rows dated today."""
+    today = today or local_today()
+    stored = {e.id: e.current_site_id for e in employees}
+    if not stored:
+        return {}
+    rows = (await db.execute(select(EmployeeSiteAllocation).where(
+        EmployeeSiteAllocation.org_id == org_id, EmployeeSiteAllocation.employee_id.in_(stored),
+        EmployeeSiteAllocation.status != "cancelled", EmployeeSiteAllocation.start_date <= today,
+        or_(EmployeeSiteAllocation.end_date.is_(None), EmployeeSiteAllocation.end_date >= today),
+    ).order_by(EmployeeSiteAllocation.start_date, EmployeeSiteAllocation.created_at))).scalars().all()
+    result = {}
+    for row in sorted(rows, key=lambda r: r.status == "active"):
+        # On its last day a row counts unless the guard was already released today (the stored site was cleared).
+        if row.status == "active" or row.end_date is None or row.end_date > today or stored[row.employee_id] == row.site_id:
+            result[row.employee_id] = row
+    return result
+
+
+async def sync_current_sites(db, org_id, employees, today=None):
+    """Mirror today's allocation rows onto current_site_id/availability_status. Flush row changes first."""
+    current = await current_allocations(db, org_id, employees, today)
+    for employee in employees:
+        row = current.get(employee.id)
+        employee.current_site_id = row.site_id if row else None
+        employee.availability_status = AvailabilityStatus.ALLOCATED if row else AvailabilityStatus.AVAILABLE
+
+
+def _local_day(moment):
+    if moment.tzinfo is None:
+        moment = moment.replace(tzinfo=timezone.utc)
+    return moment.astimezone(ZoneInfo("Africa/Dar_es_Salaam")).date()
+
+
+async def apply_due_allocations(db, org_id):
+    """Apply changes scheduled in advance whose date has arrived; returns the number of employees updated.
+
+    Rows that were not scheduled ahead are left alone: this never repairs old inconsistent data.
+    """
+    today = local_today()
+    pairs = (await db.execute(select(EmployeeSiteAllocation, Employee).join(
+        Employee, Employee.id == EmployeeSiteAllocation.employee_id,
+    ).where(
+        EmployeeSiteAllocation.org_id == org_id, Employee.org_id == org_id,
+        or_(
+            (EmployeeSiteAllocation.status == "active") & (EmployeeSiteAllocation.start_date <= today)
+            & Employee.current_site_id.is_distinct_from(EmployeeSiteAllocation.site_id),
+            (EmployeeSiteAllocation.status == "ended") & (EmployeeSiteAllocation.end_date < today)
+            & (Employee.current_site_id == EmployeeSiteAllocation.site_id),
+        ),
+    ))).all()
+    due = {employee.id: employee for row, employee in pairs if (
+        _local_day(row.created_at) < row.start_date if row.status == "active"
+        else _local_day(row.updated_at or row.created_at) <= row.end_date)}
+    before = {key: employee.current_site_id for key, employee in due.items()}
+    await sync_current_sites(db, org_id, list(due.values()), today)
+    await db.flush()
+    return sum(employee.current_site_id != before[key] for key, employee in due.items())
+
+
+def away_employee_ids(org_id, today):
+    """Guards away on approved leave today, including overdue returns (filter for the employee list)."""
+    return select(LeaveRequest.employee_id).where(
+        LeaveRequest.org_id == org_id, LeaveRequest.status == "approved",
+        LeaveRequest.actual_return_date.is_(None), LeaveRequest.start_date <= today,
+    )
 
 
 async def employee_leave_flags(db, org_id, ids):
@@ -117,7 +242,7 @@ async def employee_leave_flags(db, org_id, ids):
 async def duty_roster_ids(db, org_id, site_id, day):
     allocations = select(EmployeeSiteAllocation.employee_id).where(
         EmployeeSiteAllocation.org_id == org_id, EmployeeSiteAllocation.site_id == site_id,
-        EmployeeSiteAllocation.start_date <= day,
+        EmployeeSiteAllocation.status != "cancelled", EmployeeSiteAllocation.start_date <= day,
         or_(EmployeeSiteAllocation.end_date.is_(None), EmployeeSiteAllocation.end_date >= day),
     )
     ids = set((await db.execute(allocations)).scalars().all())

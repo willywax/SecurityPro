@@ -471,7 +471,7 @@ async def approve_deactivation(
     from models.auth import User
     from models.allocation import EmployeeSiteAllocation
     from models.employee import Employee
-    from models.enums import AvailabilityStatus
+    from services.leave_service import close_allocation, local_today, lock_schedule, open_allocations, sync_current_sites
 
     org_id = UUID(token_data.get("org_id"))
     user_id = UUID(token_data.get("sub"))
@@ -479,6 +479,7 @@ async def approve_deactivation(
 
     if role not in APPROVER_ROLES:
         raise HTTPException(status_code=403, detail="Only admins, directors, or managers may approve deactivation")
+    await lock_schedule(db, org_id)
 
     site = (await db.execute(
         select(Site).where(Site.id == site_id, Site.org_id == org_id)
@@ -497,27 +498,29 @@ async def approve_deactivation(
     site.deactivation_approved_by = user_id
     site.deactivation_approved_at = datetime.now(timezone.utc)
 
-    # End ALL active allocations for this site
+    # End ALL open allocations for this site today; ones that have not started are cancelled
+    today = local_today()
     allocs = (await db.execute(
         select(EmployeeSiteAllocation).where(
+            EmployeeSiteAllocation.org_id == org_id,
             EmployeeSiteAllocation.site_id == site_id,
-            EmployeeSiteAllocation.status == "active",
+            open_allocations(today),
         )
     )).scalars().all()
 
-    today = date.today()
     employee_ids = [a.employee_id for a in allocs]
     for alloc in allocs:
-        alloc.status = "ended"
-        alloc.end_date = today
+        close_allocation(alloc, today)
 
     if employee_ids:
         employees = (await db.execute(
-            select(Employee).where(Employee.id.in_(employee_ids))
+            select(Employee).where(Employee.id.in_(employee_ids), Employee.org_id == org_id)
         )).scalars().all()
         for emp in employees:
-            emp.availability_status = AvailabilityStatus.AVAILABLE
-            emp.current_site_id = None
+            if emp.current_site_id == site_id:
+                emp.current_site_id = None
+        await db.flush()
+        await sync_current_sites(db, org_id, employees)
 
     # Notify original requester
     if site.deactivation_requested_by:
@@ -619,7 +622,7 @@ async def reactivate_site(
 
 
 @router.delete("/{site_id}/allocations/{allocation_id}")
-async def remove_site_allocation(site_id: UUID, allocation_id: UUID,
+async def remove_site_allocation(site_id: UUID, allocation_id: UUID, end_date: Optional[date] = None,
                                  db: AsyncSession = Depends(get_db), token_data: dict = Depends(get_token_data)):
     """Resource-oriented alias using the allocation ID, preserving allocation rules."""
     from models.allocation import EmployeeSiteAllocation
@@ -631,4 +634,4 @@ async def remove_site_allocation(site_id: UUID, allocation_id: UUID,
     ))).scalar_one_or_none()
     if not allocation:
         raise HTTPException(404, "Allocation not found")
-    return await deallocate_guard(site_id, allocation.employee_id, db, token_data)
+    return await deallocate_guard(site_id, allocation.employee_id, end_date, db, token_data)

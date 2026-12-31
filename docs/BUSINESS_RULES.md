@@ -1,5 +1,5 @@
 ---
-last_updated: 2026-12-16
+last_updated: 2026-12-31
 generated_by: codebase analysis
 status: auto-generated — keep in sync when making changes
 ---
@@ -156,18 +156,31 @@ Sites:
   not restored.
 
 Allocations:
-- A guard can have only one active allocation: allocate refuses if `availability_status == allocated`.
-- Cannot allocate to an `inactive` site. Transfer does **not** check the destination's status.
+- **Dates:** `end_date` is the last day at the site (inclusive). A new allocation may start **on** another's `end_date`
+  (handover day). "Today" is Africa/Dar_es_Salaam (`local_today()`).
+- **Conflicts** are decided by allocation rows (status not `cancelled`) through `leave_service.allocation_conflicts`, never by
+  `availability_status`. A dated row conflicts only if its `end_date` is after the new start.
+- A guard has at most one `active` row (partial unique index `uq_esa_one_active_per_employee`). If older data holds more,
+  transfer returns 409 "Allocation data conflict"; removing the guard from one of the sites repairs it.
+- Allocate: only active/rehired guards; not at an `inactive` site or one with `deactivation_status = pending_approval`.
+  Leave (pending/approved) covering the start date blocks; leave starting later does not. Being booked as a reliever on or
+  after the start date blocks. `GET /allocations/available-guards` applies exactly these checks (`allocation_blockers`).
+- With an `end_date`, `available-guards` is a relief-cover search: leave anywhere in the window excludes the guard.
+- Transfer: the destination must be an active, different site with no pending deactivation request; `transfer_date` ≥ the current start. The old row ends the day
+  before `transfer_date`; if that is before its start (same-day correction) it becomes `cancelled`. A `guard_transfers` audit
+  row is written (`completed`). The guard's own leave blocks it only when relief cover is booked at the old site on or after
+  `transfer_date`; the guard's reservations as a reliever still block overlapping dates.
+- Deallocate (admin/director/hr/zone_manager): optional `end_date` (last day; default today; ≥ start; may be in the future).
+  404 if the guard has no active allocation at that site. Without `end_date`, a row that has not started is `cancelled`.
+- **Scheduled changes:** a future-dated allocate/transfer/removal leaves `current_site_id` and `availability_status` alone until
+  its date. Employee responses, site guards and the zone overview derive the current site from rows dated today. The stored
+  columns (used by filters, counts, reports, SMS and site-manager scope) catch up in `apply_due_allocations`, which runs at server
+  startup and on every allocate/transfer/deallocate of the org (KI-72).
 - Zone managers must be assigned to the site's zone to allocate/deallocate, and to **both** zones for a
   transfer. Full-access roles are unrestricted.
 - Allocation stores a `zone_id` snapshot of the site's zone.
-- Transfer = end current allocation on `transfer_date` + new active allocation from `transfer_date` +
-  `guard_transfers` audit row (`completed`).
-- Deallocation ends the allocation today and sets the guard `available`.
-- Allocation, deactivation approval and offboarding all maintain `employees.availability_status` and
-  `employees.current_site_id` in sync with the active allocation.
-- Available-guard lists use only `availability_status = available` (employment status not checked).
-- Not enforced: region matching, employment status on allocate, site headcount limits.
+- Deactivation approval and offboarding end open rows today and cancel rows that have not started.
+- Not enforced: region matching, site headcount limits.
 
 ### Assets & Inventory
 Files: `backend/routers/inventory.py`, `issuances.py`, `guard_kit.py`, `asset_types.py`, `store.py`,
@@ -399,7 +412,8 @@ available; transfer keeps `allocated`.
 active | inactive | prospect — set freely on create/update; no transitions enforced.
 
 ### Site allocation (`employee_site_allocations.status`)
-`active → ended` (deallocate, transfer, site deactivation approval, offboard). Never reopened.
+`active → ended` (deallocate, transfer, site deactivation approval, offboard) or `active → cancelled` (it would have ended
+before it started; `end_date` = the day before `start_date`; ignored everywhere). Never reopened.
 
 ### Guard transfer
 Always `completed` on creation.
@@ -468,8 +482,9 @@ This backend-only workflow supersedes manual use of employment_status=on_leave.
 
 - Dates count consecutive calendar days inclusively. Today uses Africa/Dar_es_Salaam.
 - Pending/approved requests cannot overlap for a guard. Those requests also reserve the guard against
-  new allocation/transfer and overlapping relief cover. Existing permanent allocation remains intact.
-  Open-ended new allocations/transfers are checked from their start date through all future commitments.
+  overlapping relief cover, and against a new allocation starting during the leave. Later leave does not block an
+  allocation; a transfer is blocked only by relief cover booked at the old site (see Allocations, 2026-12-31).
+  Existing permanent allocation remains intact.
 - Request/list/detail/cover permissions are org- and zone-scoped. Admin/director/HR decide requests;
   neither the requesting user nor a user linked to the leave guard may approve/reject it.
 - Approval preserves employment status, contracts, employment periods, allocations and assets.

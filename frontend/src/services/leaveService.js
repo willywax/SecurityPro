@@ -14,7 +14,8 @@ async function allPages(fetchPage, key, pagesKey = 'total_pages') {
   }
 }
 const leaveService = {
-  listAll: async () => allPages(async page => (await api.get('/leave-requests', { params: { page, page_size: 100 } })).data, 'leave_requests'),
+  // params: optional server filters (employee_id, status). Never pass React Query's context object here.
+  listAll: async (params = {}) => allPages(async page => (await api.get('/leave-requests', { params: { ...params, page, page_size: 100 } })).data, 'leave_requests'),
   types: async () => (await api.get('/leave-types')).data,
   get: async id => (await api.get(`/leave-requests/${id}`)).data,
   create: async data => (await api.post('/leave-requests', data)).data,

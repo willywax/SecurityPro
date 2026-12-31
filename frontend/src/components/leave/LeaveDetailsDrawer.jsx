@@ -15,7 +15,7 @@ import { ErrorState, GuardSummary, StatusBadge, Field, EmployeeName, errorProps,
 import { RelieverPicker } from './LeaveRequestDrawer';
 
 const timeLabel = value => value ? new Intl.DateTimeFormat('en-GB', { dateStyle: 'medium', timeStyle: 'short', timeZone: 'Africa/Dar_es_Salaam' }).format(new Date(value)) : 'Time unavailable';
-export default function LeaveDetailsDrawer({ id, onClose, context, user, today, onChanged }) {
+export default function LeaveDetailsDrawer({ id, onClose, context, user, today, onChanged, initialMode = null }) {
   const query = useQuery({ queryKey: ['leave-request', id], queryFn: () => leaveService.get(id), staleTime: 0 });
   const covers = useQuery({ queryKey: ['leave-relievers', id], queryFn: () => leaveService.relievers(id), staleTime: 0 });
   const row = query.data;
@@ -24,7 +24,8 @@ export default function LeaveDetailsDrawer({ id, onClose, context, user, today, 
   const employee = known || employeeQuery.data;
   const site = context.sites.find(item => item.id === employee?.current_site_id);
   const document = useQuery({ queryKey: ['leave-document', id, row?.document_url], queryFn: () => storageService.refreshSignedUrl(row.document_url), enabled: Boolean(row?.document_url), retry: false, staleTime: 30 * 60_000 });
-  const [mode, setMode] = useState(null);
+  // initialMode ('return' | 'reliever') opens the action form directly, e.g. from a banner or site row.
+  const [mode, setMode] = useState(initialMode);
   useEffect(() => {
     if (mode) window.document.getElementById('leave-action-form')?.scrollIntoView({ block: 'nearest' });
   }, [mode]);

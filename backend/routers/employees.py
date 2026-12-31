@@ -670,7 +670,13 @@ async def build_employee_responses(
     from models.site import Site
 
     region_ids = {employee.region_id for employee in employees if employee.region_id}
-    site_ids = {employee.current_site_id for employee in employees if employee.current_site_id}
+    # The current site comes from allocation rows dated today, so scheduled changes show on their date.
+    from services.leave_service import current_allocations, employee_leave_flags
+    current_by_id = {}
+    for org_id in {employee.org_id for employee in employees}:
+        current_by_id.update(await current_allocations(db, org_id,
+            [employee for employee in employees if employee.org_id == org_id]))
+    site_ids = {row.site_id for row in current_by_id.values()}
     regions_by_id = {}
     zones_by_id = {}
     sites_by_id = {}
@@ -690,7 +696,6 @@ async def build_employee_responses(
         sites_by_id = {site.id: site for site in sites_result.scalars().all()}
 
     responses = []
-    from services.leave_service import employee_leave_flags
     leave_by_id = {}
     for org_id in {employee.org_id for employee in employees}:
         leave_by_id.update(await employee_leave_flags(db, org_id,
@@ -701,6 +706,13 @@ async def build_employee_responses(
             kit=(kit_by_employee_id or {}).get(employee.id),
             completion=(completion_by_employee_id or {}).get(employee.id),
         ))
+        current = current_by_id.get(employee.id)
+        site = sites_by_id.get(current.site_id) if current else None
+        responses[-1].update(
+            current_site_id=current.site_id if current else None,
+            current_site_name=site.site_name if site else None,
+            availability_status=AvailabilityStatus.ALLOCATED if current else AvailabilityStatus.AVAILABLE,
+        )
         flags = leave_by_id.get(employee.id, {"on_leave": False, "overdue_return": False})
         responses[-1].update(flags)
         responses[-1]["display_status"] = "on_leave" if flags["on_leave"] else status_value(employee.employment_status)
@@ -1132,6 +1144,7 @@ async def get_employees(
     zone_id: Optional[UUID] = None,
     kit_status: Optional[str] = None,
     completion_status: Optional[str] = None,
+    on_leave: Optional[bool] = None,
     employee_type: str = "all",
     sort_by: Optional[str] = None,
     sort_order: str = "desc",
@@ -1203,6 +1216,11 @@ async def get_employees(
             query = query.where(Employee.employment_status.in_(statuses))
     if availability_status:
         query = query.where(Employee.availability_status == availability_status)
+    if on_leave is not None:
+        # Away = approved leave started and not returned (includes overdue returns).
+        from services.leave_service import away_employee_ids, local_today
+        away = away_employee_ids(org_id, local_today())
+        query = query.where(Employee.id.in_(away) if on_leave else Employee.id.notin_(away))
     if region_id:
         query = query.where(Employee.region_id == region_id)
     elif zone_id:
@@ -2963,7 +2981,7 @@ async def offboard_employee(
     user_id = UUID(token_data.get("sub"))
     today = date.today()
 
-    from services.leave_service import lock_schedule, cancel_future_leave
+    from services.leave_service import lock_schedule, cancel_future_leave, close_allocation, local_today, open_allocations
     await lock_schedule(db, org_id)
 
     result = await db.execute(
@@ -3173,14 +3191,13 @@ async def offboard_employee(
 
     allocation_result = await db.execute(
         select(EmployeeSiteAllocation).where(
+            EmployeeSiteAllocation.org_id == org_id,
             EmployeeSiteAllocation.employee_id == employee_id,
-            EmployeeSiteAllocation.status == "active",
+            open_allocations(local_today()),
         )
     )
-    active_allocation = allocation_result.scalar_one_or_none()
-    if active_allocation:
-        active_allocation.end_date = today
-        active_allocation.status = "ended"
+    for allocation in allocation_result.scalars().all():
+        close_allocation(allocation, local_today())
 
     employee.availability_status = AvailabilityStatus.AVAILABLE
     employee.current_site_id = None

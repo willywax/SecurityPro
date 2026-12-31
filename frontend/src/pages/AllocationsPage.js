@@ -16,6 +16,7 @@ import zoneService from '@/services/zoneService';
 import { useFilterState } from '@/hooks/useFilterState';
 
 const FILTER_DEFAULTS = { zone_id: 'all' };
+const initials = (guard) => `${guard.first_name?.[0] || ''}${guard.last_name?.[0] || ''}`.toUpperCase() || '?';
 
 const AllocationsPage = () => {
   const { filters, setFilters, hasActiveFilters, clearFilters } = useFilterState(FILTER_DEFAULTS);
@@ -202,10 +203,10 @@ const AllocationsPage = () => {
                   <div key={guard.id} className="flex items-center justify-between px-4 py-3">
                     <div className="flex items-center gap-3">
                       <div className="w-8 h-8 rounded-full bg-slate-200 flex items-center justify-center text-xs font-medium text-slate-600">
-                        {guard.full_name?.[0] || '?'}
+                        {initials(guard)}
                       </div>
                       <div>
-                        <p className="text-sm font-medium text-slate-900">{guard.full_name}</p>
+                        <p className="text-sm font-medium text-slate-900">{[guard.first_name, guard.last_name].filter(Boolean).join(' ')}</p>
                         <p className="text-xs text-slate-500">{guard.guard_no || guard.employee_id}</p>
                       </div>
                     </div>

@@ -25,6 +25,7 @@ import {
   TableRow,
 } from '../components/ui/table';
 import { Badge } from '../components/ui/badge';
+import { LeaveStateBadge } from '@/components/leave/LeaveShared';
 import { Card, CardContent } from '../components/ui/card';
 import { Tabs, TabsList, TabsTrigger } from '../components/ui/tabs';
 import { Dialog, DialogContent, DialogHeader, DialogFooter, DialogTitle, DialogDescription } from '../components/ui/dialog';
@@ -419,7 +420,9 @@ const EmployeeList = () => {
         page_size: pageSize,
         employee_type: typeFilter !== 'all' ? typeFilter : undefined,
         search: debouncedSearch || undefined,
-        status_filter: statusFilter !== 'all' ? statusFilter : undefined,
+        // "on_leave" is a derived state (approved leave started, not returned), not an employment status.
+        status_filter: !['all', 'on_leave'].includes(statusFilter) ? statusFilter : undefined,
+        on_leave: statusFilter === 'on_leave' ? true : undefined,
         availability_status: availabilityFilter !== 'all' ? availabilityFilter : undefined,
         region_id: regionFilter !== 'all' ? regionFilter : undefined,
         zone_id: regionFilter === 'all' && zoneFilter !== 'all' ? zoneFilter : undefined,
@@ -517,6 +520,7 @@ const EmployeeList = () => {
             <SelectItem value="all">All Statuses</SelectItem>
             <SelectItem value="active">Active</SelectItem>
             <SelectItem value="rehired">Rehired</SelectItem>
+            <SelectItem value="on_leave">On leave</SelectItem>
           </SelectContent>
         </Select>
         <Select value={availabilityFilter} onValueChange={(value) => setFilters({ availability: value, page: '1' })}>
@@ -675,9 +679,12 @@ const EmployeeList = () => {
                         : <Badge className="bg-emerald-100 text-emerald-700 border-emerald-200 font-normal">Available</Badge>}
                     </TableCell>
                     <TableCell>
-                      <Badge variant="outline" className={statusColors[employee.employment_status]}>
-                        {statusLabels[employee.employment_status] || employee.employment_status}
-                      </Badge>
+                      <div className="flex flex-wrap items-center gap-1">
+                        <Badge variant="outline" className={statusColors[employee.employment_status]}>
+                          {statusLabels[employee.employment_status] || employee.employment_status}
+                        </Badge>
+                        <LeaveStateBadge onLeave={employee.on_leave} overdue={employee.overdue_return} />
+                      </div>
                     </TableCell>
                     <TableCell>
                       <Badge variant="outline" className={kitScoreColor(employee.kit_score, employee.kit_complete)}>
@@ -706,9 +713,12 @@ const EmployeeList = () => {
                             <p className="font-medium text-slate-900 truncate">{employee.full_name}</p>
                             <p className="text-sm text-slate-500">{employee.employee_id}</p>
                           </div>
-                          <Badge variant="outline" className={`${statusColors[employee.employment_status]} flex-shrink-0`}>
-                            {statusLabels[employee.employment_status] || employee.employment_status}
-                          </Badge>
+                          <div className="flex flex-col items-end gap-1 flex-shrink-0">
+                            <Badge variant="outline" className={statusColors[employee.employment_status]}>
+                              {statusLabels[employee.employment_status] || employee.employment_status}
+                            </Badge>
+                            <LeaveStateBadge onLeave={employee.on_leave} overdue={employee.overdue_return} />
+                          </div>
                         </div>
                         <div className="mt-2 space-y-1">
                           <p className="text-sm text-slate-600">{employee.address || '-'}</p>
